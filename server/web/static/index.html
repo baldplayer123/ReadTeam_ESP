@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wardrive ESP32-C5</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Wardrive <span class="dim">ESP32-C5</span></h1>
+  <div id="live"><span class="dot" id="broker-dot"></span><span id="broker-txt">…</span>
+    <label class="toggle"><input type="checkbox" id="auto" checked> mise à jour auto</label>
+    <span class="dim" id="updated"></span></div>
+</header>
+
+<section class="tiles">
+  <div class="tile"><b id="n-wifi">–</b><span>réseaux Wi-Fi</span></div>
+  <div class="tile"><b id="n-ble">–</b><span>appareils BLE</span></div>
+  <div class="tile"><b id="n-sessions">–</b><span>sessions</span></div>
+  <div class="tile"><b id="n-obs">–</b><span>observations</span></div>
+</section>
+
+<section id="devices"></section>
+
+<nav class="tabs">
+  <button data-tab="map" class="active">Carte</button>
+  <button data-tab="nets">Réseaux</button>
+  <button data-tab="sessions">Sessions</button>
+  <button data-tab="cmds">Commandes</button>
+</nav>
+
+<section class="panel active" id="tab-map">
+  <div class="bar">
+    <label><input type="checkbox" id="map-wifi" checked> Wi-Fi</label>
+    <label><input type="checkbox" id="map-ble" checked> BLE</label>
+    <button id="map-fit">Recentrer</button>
+  </div>
+  <div id="map"></div>
+</section>
+
+<section class="panel" id="tab-nets">
+  <div class="bar">
+    <select id="f-type"><option value="">Tout</option><option value="WIFI">Wi-Fi</option><option value="BLE">BLE</option></select>
+    <input id="f-q" type="search" placeholder="SSID, nom ou adresse…">
+    <select id="f-sort">
+      <option value="last">plus récents</option><option value="rssi">meilleur signal</option>
+      <option value="seen">plus souvent vus</option><option value="ssid">nom</option>
+    </select>
+    <a class="btn" href="/api/export.csv">Export WiGLE CSV</a>
+  </div>
+  <table><thead><tr><th>Type</th><th>Adresse</th><th>SSID / nom</th><th>Sécurité / fabricant</th>
+    <th>Voie</th><th>RSSI</th><th>Vu</th><th>Dernière fois (UTC)</th></tr></thead>
+    <tbody id="nets-body"></tbody></table>
+</section>
+
+<section class="panel" id="tab-sessions">
+  <table><thead><tr><th>Module</th><th>#</th><th>Début (UTC)</th><th>Durée</th><th>Positions</th>
+    <th>Wi-Fi</th><th>BLE</th><th>Lignes</th><th>Sans pos.</th><th>Messages</th></tr></thead>
+    <tbody id="sessions-body"></tbody></table>
+</section>
+
+<section class="panel" id="tab-cmds">
+  <form id="cmd-form" class="bar">
+    <select id="c-device"></select>
+    <button type="button" data-cmd="scan">Scanner maintenant</button>
+    <button type="button" data-cmd="status">État</button>
+    <input id="c-interval" type="number" min="0" max="3600" placeholder="intervalle (s)">
+    <button type="button" data-cmd="interval">Changer l'intervalle</button>
+  </form>
+  <p class="dim">Intervalle : 0 = continu, sinon 60 à 3600 s. Les réponses arrivent sur <code>ack</code>.</p>
+  <ul id="acks"></ul>
+</section>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

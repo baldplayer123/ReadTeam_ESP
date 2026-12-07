@@ -1,0 +1,32 @@
+# Serveur : broker MQTT + tableau de bord
+
+Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cahier des charges) :
+
+| Topic | Contenu | Usage côté serveur |
+| --- | --- | --- |
+| `status` | `online` / `offline` (LWT, retenu) | point vert / rouge du module |
+| `wigle` | fichier WiGLE CSV 1.6 complet | observations, réseaux agrégés, carte |
+| `sessions` | résumé JSON de session | onglet Sessions |
+| `ack` | réponse JSON à une commande | onglet Commandes, état du module |
+| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"status","rid":n}` | boutons de l'onglet Commandes |
+
+- `mqtt/` : Mosquitto, mot de passe + ACL par compte, **sans TLS** pour l'instant (port 1883).
+- `web/` : FastAPI + paho-mqtt + SQLite ; page `static/` qui se met à jour seule (fetch toutes les 5 s).
+- `tools/fake_device.py` : faux module (mêmes formats) pour tester sans la carte.
+
+Fichiers générés, jamais versionnés : `secrets.env`, `device.env`, `mqtt/passwd`, `data/`.
+
+```
+cd server && nix-shell
+./setup.sh                 # comptes MQTT + compte du site ; ajoute MQTT_USER/MQTT_PASS au secrets.h du firmware
+./run-local.sh             # essai sur le PC : http://localhost:8000
+python tools/fake_device.py          # autre terminal (nix-shell) : faux module
+./deploy.sh                # envoi sur le VPS, puis sur le VPS : bash remote-setup.sh
+```
+
+Sur le VPS, seul MQTT (1883) est ouvert sur Internet ; le site écoute sur 127.0.0.1:8000 et se consulte
+par un tunnel SSH depuis le PC :
+
+    ssh -N -L 8000:127.0.0.1:8000 -i ~/.ssh/vps_ovh_file debian@151.80.87.13   # puis http://localhost:8000
+
+Sans TLS, les mots de passe MQTT circulent en clair (le site, lui, passe dans le tunnel chiffré).

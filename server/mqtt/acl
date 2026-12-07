@@ -1,0 +1,18 @@
+# ACL : chaque compte ne voit que ses topics. Un bloc par module (identifiant = DEVICE_ID du firmware).
+# Ajouté automatiquement par setup.sh pour le module donné en argument.
+
+user server
+topic read ecole/+/status
+topic read ecole/+/wigle
+topic read ecole/+/sessions
+topic read ecole/+/ack
+topic read ecole/+/ext
+topic write ecole/+/cmd
+
+user esp32c5-01
+topic write ecole/esp32c5-01/status
+topic write ecole/esp32c5-01/wigle
+topic write ecole/esp32c5-01/sessions
+topic write ecole/esp32c5-01/ack
+topic write ecole/esp32c5-01/ext
+topic read ecole/esp32c5-01/cmd

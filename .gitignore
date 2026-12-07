@@ -18,3 +18,11 @@ __pycache__/
 .vscode/
 .idea/
 .cache/
+
+# Serveur : secrets et données (générés par server/setup.sh)
+server/secrets.env
+server/device.env
+server/mqtt/passwd
+server/mqtt/*.key
+server/mqtt/*.crt
+server/data/

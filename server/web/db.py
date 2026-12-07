@@ -1,0 +1,162 @@
+"""Base SQLite : modules, sessions, observations WiGLE, réseaux agrégés, commandes et réponses."""
+import json
+import os
+import sqlite3
+import threading
+import time
+
+_PATH = os.path.join(os.environ.get("DATA_DIR", "."), "wardrive.db")
+_lock = threading.Lock()
+_db = sqlite3.connect(_PATH, check_same_thread=False)
+_db.row_factory = sqlite3.Row
+_db.executescript("""
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY, status TEXT, status_at REAL, last_msg_at REAL, state TEXT, state_at REAL);
+CREATE TABLE IF NOT EXISTS sessions (
+    device TEXT, id INTEGER, t INTEGER, dur_ms INTEGER, fix TEXT, wifi INTEGER, wifi_ign INTEGER,
+    ble INTEGER, ble_ign INTEGER, rows INTEGER, nofix INTEGER, parts INTEGER, received_at REAL,
+    PRIMARY KEY (device, id));
+CREATE TABLE IF NOT EXISTS obs (
+    device TEXT, mac TEXT, type TEXT, ssid TEXT, auth TEXT, first_seen TEXT, channel INTEGER,
+    freq INTEGER, rssi INTEGER, lat REAL, lon REAL, alt INTEGER, acc REAL, rcois TEXT, mfgr INTEGER,
+    received_at REAL, UNIQUE (device, mac, type, first_seen));
+CREATE TABLE IF NOT EXISTS nets (
+    mac TEXT, type TEXT, ssid TEXT, auth TEXT, channel INTEGER, freq INTEGER, mfgr INTEGER,
+    best_rssi INTEGER, lat REAL, lon REAL, first_seen TEXT, last_seen TEXT, seen INTEGER,
+    last_device TEXT, updated_at REAL, PRIMARY KEY (mac, type));
+CREATE TABLE IF NOT EXISTS cmds (rid INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, payload TEXT, sent_at REAL);
+CREATE TABLE IF NOT EXISTS acks (n INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, rid INTEGER,
+    payload TEXT, received_at REAL);
+CREATE INDEX IF NOT EXISTS nets_updated ON nets (updated_at);
+""")
+
+
+def _rows(sql, args=()):
+    with _lock:
+        return [dict(r) for r in _db.execute(sql, args).fetchall()]
+
+
+def _touch(device, now):
+    _db.execute("INSERT INTO devices (id, last_msg_at) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET last_msg_at = excluded.last_msg_at", (device, now))
+
+
+def set_status(device, status):
+    now = time.time()
+    with _lock, _db:
+        _touch(device, now)
+        _db.execute("UPDATE devices SET status = ?, status_at = ? WHERE id = ?", (status, now, device))
+
+
+def add_session(device, s):
+    now = time.time()
+    with _lock, _db:
+        _touch(device, now)
+        _db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            device, s.get("id"), s.get("t"), s.get("dur_ms"), json.dumps(s.get("fix", [])),
+            s.get("wifi"), s.get("wifi_ign"), s.get("ble"), s.get("ble_ign"),
+            s.get("rows"), s.get("nofix"), s.get("parts"), now))
+
+
+def add_observations(device, rows):
+    """Lignes WiGLE d'un message ; doublons (renvoi QoS 1) ignorés. Retourne le nombre de nouvelles."""
+    now, new = time.time(), 0
+    with _lock, _db:
+        _touch(device, now)
+        for r in rows:
+            cur = _db.execute(
+                "INSERT OR IGNORE INTO obs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (device, r["mac"], r["type"], r["ssid"], r["auth"], r["first_seen"], r["channel"], r["freq"],
+                 r["rssi"], r["lat"], r["lon"], r["alt"], r["acc"], r["rcois"], r["mfgr"], now))
+            if cur.rowcount == 0:
+                continue
+            new += 1
+            _db.execute("""
+                INSERT INTO nets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)
+                ON CONFLICT(mac, type) DO UPDATE SET
+                    ssid = CASE WHEN excluded.ssid <> '' THEN excluded.ssid ELSE ssid END,
+                    auth = excluded.auth, channel = excluded.channel, freq = excluded.freq,
+                    mfgr = COALESCE(excluded.mfgr, mfgr),
+                    lat = CASE WHEN excluded.best_rssi > best_rssi THEN excluded.lat ELSE lat END,
+                    lon = CASE WHEN excluded.best_rssi > best_rssi THEN excluded.lon ELSE lon END,
+                    best_rssi = MAX(best_rssi, excluded.best_rssi),
+                    last_seen = MAX(last_seen, excluded.last_seen), seen = seen + 1,
+                    last_device = excluded.last_device, updated_at = excluded.updated_at""",
+                (r["mac"], r["type"], r["ssid"], r["auth"], r["channel"], r["freq"], r["mfgr"], r["rssi"],
+                 r["lat"], r["lon"], r["first_seen"], r["first_seen"], device, now))
+    return new
+
+
+def new_cmd(device, payload):
+    with _lock, _db:
+        cur = _db.execute("INSERT INTO cmds (device, payload, sent_at) VALUES (?, ?, ?)",
+                          (device, json.dumps(payload), time.time()))
+        return cur.lastrowid
+
+
+def add_ack(device, payload):
+    now = time.time()
+    rid = payload.get("rid") if isinstance(payload, dict) else None
+    with _lock, _db:
+        _touch(device, now)
+        _db.execute("INSERT INTO acks (device, rid, payload, received_at) VALUES (?, ?, ?, ?)",
+                    (device, rid if isinstance(rid, int) else None, json.dumps(payload), now))
+        if isinstance(payload, dict) and payload.get("cmd") == "status" and payload.get("ok"):
+            _db.execute("UPDATE devices SET state = ?, state_at = ? WHERE id = ?", (json.dumps(payload), now, device))
+
+
+def devices():
+    out = _rows("SELECT * FROM devices ORDER BY id")
+    for d in out:
+        d["state"] = json.loads(d["state"]) if d["state"] else None
+        last = _rows("SELECT id, t, received_at FROM sessions WHERE device = ? ORDER BY id DESC LIMIT 1", (d["id"],))
+        d["last_session"] = last[0] if last else None
+    return out
+
+
+def counts():
+    c = _rows("SELECT type, COUNT(*) AS n FROM nets GROUP BY type")
+    by = {r["type"]: r["n"] for r in c}
+    return {"wifi": by.get("WIFI", 0), "ble": by.get("BLE", 0),
+            "sessions": _rows("SELECT COUNT(*) AS n FROM sessions")[0]["n"],
+            "obs": _rows("SELECT COUNT(*) AS n FROM obs")[0]["n"]}
+
+
+def sessions(device=None, limit=50):
+    q, a = "SELECT * FROM sessions", []
+    if device:
+        q, a = q + " WHERE device = ?", [device]
+    out = _rows(q + " ORDER BY received_at DESC LIMIT ?", a + [limit])
+    for s in out:
+        s["fix"] = json.loads(s["fix"] or "[]")
+    return out
+
+
+_SORTS = {"last": "last_seen DESC", "rssi": "best_rssi DESC", "seen": "seen DESC", "ssid": "ssid COLLATE NOCASE"}
+
+
+def networks(kind=None, q=None, sort="last", limit=200, since=None):
+    where, a = [], []
+    if kind in ("WIFI", "BLE"):
+        where.append("type = ?"); a.append(kind)
+    if q:
+        where.append("(ssid LIKE ? OR mac LIKE ?)"); a += [f"%{q}%", f"%{q}%"]
+    if since:
+        where.append("updated_at > ?"); a.append(since)
+    sql = "SELECT * FROM nets" + (" WHERE " + " AND ".join(where) if where else "")
+    return _rows(sql + f" ORDER BY {_SORTS.get(sort, _SORTS['last'])} LIMIT ?", a + [limit])
+
+
+def acks(after=0, limit=50):
+    out = _rows("SELECT * FROM acks WHERE n > ? ORDER BY n DESC LIMIT ?", (after, limit))
+    for r in out:
+        r["payload"] = json.loads(r["payload"])
+    return out
+
+
+def export_obs(device=None):
+    q, a = "SELECT * FROM obs", []
+    if device:
+        q, a = q + " WHERE device = ?", [device]
+    return _rows(q + " ORDER BY first_seen", a)
