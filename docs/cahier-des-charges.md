@@ -354,6 +354,33 @@ CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 
+# BLE (F9) : NimBLE en observateur seul (ni central, ni périphérique, ni GATT, ni sécurité),
+# scan étendu BLE 5 + Coded PHY ; allocations de l'hôte en PSRAM. EXT_ADV est requis :
+# sans lui, ble_gap_ext_disc() et les rapports étendus ne sont pas compilés.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=y
+CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_CODED_PHY=y
+CONFIG_BT_NIMBLE_EXT_ADV=y
+CONFIG_BT_NIMBLE_ENABLE_PERIODIC_ADV=n
+CONFIG_BT_NIMBLE_EXT_SCAN=y
+CONFIG_BT_NIMBLE_ENABLE_PERIODIC_SYNC=n
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120
+# Aucune connexion ni annonce de notre part : mémoire réservée du contrôleur à 0, tampons ACL
+# et blocs mémoire réduits (mesure : NimBLE coûtait ~63 Ko de RAM interne avec les défauts).
+CONFIG_BT_LE_EXT_ADV_RESERVED_MEMORY_COUNT=0
+CONFIG_BT_LE_CONN_RESERVED_MEMORY_COUNT=0
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=4
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=12
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=12
+# Hôte NimBLE en W : supprime le « GAP procedure initiated » à chaque scan
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+
 # Watchdog, core dump (format ELF sélectionné automatiquement), panic
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
@@ -1630,18 +1657,9 @@ static void on_pkt(void *buf, wifi_promiscuous_pkt_type_t type)     // tâche Wi
 
 **Fonctionnement.** NimBLE (contrôleur + hôte dans sa propre tâche) reçoit les annonces et appelle le callback avec `BLE_GAP_EVENT_EXT_DISC` pour chaque rapport : adresse, RSSI, propriétés (`props`), PHY primaire, données. Sur deux PHY, le contrôleur alterne entre 1M et Coded : chacun reçoit une fenêtre de 50 ms toutes les 100 ms. Sans filtre de doublons, un même appareil remonte plusieurs fois : le RSSI max et les champs manquants (souvent le nom, qui n'est que dans la réponse de scan) se complètent. `ble_hs_adv_parse_fields()` décode les structures AD (nom, données fabricant, puissance, apparence, UUID).
 
-**Configuration** (`sdkconfig.defaults` ; noms à vérifier dans `menuconfig`, menu *NimBLE Options*)
+**Configuration.** Bloc « BLE (F9) » de `sdkconfig.defaults` (ci-dessus, vérifié sur ESP-IDF 6.3) : observateur seul, sans GATT ni sécurité, `CONFIG_BT_NIMBLE_EXT_ADV=y` (sans lui, `ble_gap_ext_disc()` et `struct ble_gap_ext_disc_desc` ne sont pas compilés), `EXT_SCAN`, Coded PHY, pas de synchronisation périodique, allocations de l'hôte en PSRAM, pile hôte de 5 Ko.
 
-```
-CONFIG_BT_ENABLED=y
-CONFIG_BT_NIMBLE_ENABLED=y
-CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
-CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
-CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
-CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=y        # BLE 5 : scan étendu, Coded PHY
-CONFIG_BT_NIMBLE_EXT_ADV=y                   # requis par ble_gap_ext_disc selon les versions
-CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120   # callback + décodage des champs
-```
+**Décodage.** Dans le firmware, les structures AD sont décodées par `ble_adv_parse()` (`ble_adv.c`, pure et testée) plutôt que par `ble_hs_adv_parse_fields()` : le nom complet l'emporte sur le nom court, les UUID 16 bits viennent aussi des données de service (AD 0x16), une structure tronquée garde les champs qui précèdent. La table est gérée par `ble_obs_find_or_add()` (pure) ; le code ci-dessous reste le principe.
 
 **Modèle de données** (`core/include/types.h`)
 

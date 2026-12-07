@@ -146,3 +146,34 @@ Aucun SSID ni BSSID relevé ici : ce sont des réseaux de particuliers.
 | F8-04 / F8-T7 | OK | Stockage RAM, aucun `esp_wifi_connect()` |
 
 **RAM interne (minimum).** 232 104 o avant le Wi-Fi → 113 840 o avec les réglages par défaut (≈ 120 Ko). Réglages ajoutés (`sdkconfig.defaults`) : pas d'optimisation IRAM ni d'AMPDU, 4 tampons RX statiques, sans WPA-Enterprise, tampons Wi-Fi/lwIP en PSRAM (73 Ko déplacés) → **131 804 o**. Reste ≈ 100 Ko : ≈ 55 Ko fixes à la compilation (le début du tas passe de 0x40815530 à 0x40823120 : code IRAM imposé par le pilote et la radio) et ≈ 45 Ko à l'initialisation. Budget à revoir avec BLE (F9) et TLS (F11).
+
+## F9 — Scan BLE (2026-12-07)
+
+Aucune adresse ni aucun nom d'appareil relevé ici : appareils de particuliers.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement (en-têtes NimBLE compris) |
+| Selftest F9 | OK | Décodage AD (nom complet prioritaire, Tx, apparence, fabricant, UUID16 y compris données de service), structure tronquée, nature d'adresse, table (doublon, ignoré, remplacé) |
+| F9-01 / F9-02 / F9-04 | OK | Scan étendu actif 1M + Coded : 50 à 63 appareils par scan de 10 s, ~800 rapports ; surtout des adresses RPA à identifiant fabricant Apple ; 5 à 6 appareils nommés (dont un nom court) ; 0 à 2 annonces étendues ; aucune en Coded (aucun émetteur longue portée à proximité) |
+| F9-03 / F9-05 | OK | Aucun doublon ; 0 rapport ignoré (`BLE_MAX` 128 jamais atteint) |
+| F9-06 | OK | Chaque scan rend la main en 10 002–10 003 ms pour 10 000 demandés |
+| F9-07 / F9-T5 | partiel | 5 cycles Wi-Fi puis BLE, 0 erreur ; minimum de RAM −3,5 Ko entre le 1er et le 5e cycle (allocations du premier passage) : à confirmer sur 50 cycles |
+| F9-T1, F9-T2, F9-T3 | à faire | Téléphone avec nRF Connect ; 10 scans passifs contre 10 actifs ; émetteur Coded |
+
+**RAM interne.** NimBLE réglé en observateur seul (ni central, ni périphérique, ni GATT, ni sécurité), allocations de l'hôte en PSRAM, mémoire réservée du contrôleur à 0, tampons ACL et blocs réduits.
+
+| Étape | Libre | Minimum |
+| --- | --- | --- |
+| Avant le modem (F5, sans Wi-Fi ni BLE) | 285 627 o | 253 608 o |
+| Avant le modem (F9) | 202 107 o | 170 088 o |
+| Avant Wi-Fi | 191 975 o | 159 924 o |
+| Après Wi-Fi | 142 251 o | 108 444 o |
+| Après BLE | 107 875 o | 75 856 o |
+| Après 5 cycles Wi-Fi + BLE | 103 483 o | 68 096 o (plus gros bloc 53 236 o, fragmentation 49 %) |
+
+Coût fixe à la compilation (code IRAM et données imposés par les pilotes) : le début du tas passe de 0x40815530 (F7) à 0x40823120 avec le Wi-Fi (≈ 55 Ko) puis 0x40829810 avec le BLE (≈ 26 Ko). Coût à l'initialisation : Wi-Fi ≈ 50 Ko, BLE ≈ 34 Ko. Les réductions de tampons BLE n'ont fait gagner que ≈ 2,5 Ko (les blocs de l'hôte étaient déjà en PSRAM).
+
+**Décision pour F11.** Il reste ≈ 68 Ko de minimum. Les tampons TLS (mbedTLS) iront en PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`) : l'avertissement d'ESP-IDF ne concerne que le chiffrement de la flash, qui n'est pas utilisé ici (la flash, qui contient les secrets, est de toute façon lisible par qui tient la carte). Pistes supplémentaires si besoin : pile de `main` (8 Ko, 1,1 Ko utilisés), arrêt du BLE hors des scans (gestionnaire de radio, F15).
+
+Piles : `nimble_host` 4 184 o libres sur 5 120 ; `ble_ll_task` 3 508 sur 4 096 ; `wifi` 5 180 sur 6 656 ; `radio_loop` 2 832 sur 4 096.

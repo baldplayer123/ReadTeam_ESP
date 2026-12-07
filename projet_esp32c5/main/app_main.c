@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -248,13 +249,57 @@ static void selftest_f8(void)
 }
 #endif
 
-#if CONFIG_APP_F8_SCAN_LOOP
-static int cmp_rssi_desc(const void *a, const void *b)
+#if CONFIG_APP_SELFTEST
+// F9 : décodage AD et table des appareils.
+static void selftest_f9(void)
 {
-    return ((const wifi_obs_t *)b)->rssi - ((const wifi_obs_t *)a)->rssi;
-}
+    // Flags, nom court "Ab", UUID16 0x180F + 0xFE9F, Tx -8 dBm, apparence 0x00C1, fabricant 0x004C,
+    // données de service 0xFD6F, puis nom complet "Montre" qui doit l'emporter.
+    static const uint8_t adv[] = {
+        0x02, 0x01, 0x06,
+        0x03, 0x08, 'A', 'b',
+        0x05, 0x03, 0x0F, 0x18, 0x9F, 0xFE,
+        0x02, 0x0A, 0xF8,
+        0x03, 0x19, 0xC1, 0x00,
+        0x05, 0xFF, 0x4C, 0x00, 0x12, 0x34,
+        0x05, 0x16, 0x6F, 0xFD, 0x01, 0x02,
+        0x07, 0x09, 'M', 'o', 'n', 't', 'r', 'e',
+    };
+    ble_obs_t o = {.tx_power = 127, .mfgr_id = 0xFFFF};
+    bool parse = ble_adv_parse(&o, adv, sizeof adv) && strcmp(o.name, "Montre") == 0 && o.name_complete &&
+                 o.tx_power == -8 && o.appearance == 0x00C1 && o.mfgr_id == 0x004C && o.n_uuid16 == 3 &&
+                 o.uuid16[0] == 0x180F && o.uuid16[1] == 0xFE9F && o.uuid16[2] == 0xFD6F;
+    static const uint8_t trunc[] = {0x03, 0x08, 'X', 'Y', 0x09, 0x09, 'Z'};   // 2e structure tronquée
+    ble_obs_t o2 = {.tx_power = 127, .mfgr_id = 0xFFFF};
+    bool tr = !ble_adv_parse(&o2, trunc, sizeof trunc) && strcmp(o2.name, "XY") == 0;
 
-// SSID affichable : octets de contrôle remplacés par '?'.
+    static const uint8_t a_static[6] = {0xC1, 1, 2, 3, 4, 5}, a_rpa[6] = {0x41, 1, 2, 3, 4, 5};
+    bool kind = ble_addr_kind(false, a_static) == BADDR_STATIC && ble_addr_kind(false, a_rpa) == BADDR_RPA &&
+                ble_addr_kind(true, a_rpa) == BADDR_PUBLIC;
+
+    ble_obs_t t[2];
+    int n = 0;
+    uint16_t ign = 0;
+    static const uint8_t A1[6] = {1}, A2[6] = {2}, A3[6] = {3}, A4[6] = {4};
+    ble_obs_find_or_add(t, 2, &n, A1, 0, -70, 0, &ign);
+    ble_obs_find_or_add(t, 2, &n, A2, 0, -60, 0, &ign);
+    ble_obs_find_or_add(t, 2, &n, A1, 0, -50, 0, &ign);          // même adresse : RSSI max
+    bool dedup = n == 2 && t[0].rssi == -50;
+    bool weak = ble_obs_find_or_add(t, 2, &n, A3, 0, -80, 0, &ign) == NULL && ign == 1;
+    bool repl = ble_obs_find_or_add(t, 2, &n, A4, 0, -55, 0, &ign) == &t[1] && t[1].addr[0] == 4 &&
+                t[1].tx_power == 127 && t[1].mfgr_id == 0xFFFF;
+    if (parse && tr && kind && dedup && weak && repl) {
+        ESP_LOGI(TAG, "selftest F9 OK : AD (nom complet, Tx, apparence, fabricant, UUID), tronquée, "
+                      "nature d'adresse, table");
+    } else {
+        ESP_LOGE(TAG, "selftest F9 ÉCHEC (AD %d, tronquée %d, adresse %d, fusion %d, ignoré %d, remplacé %d)",
+                 parse, tr, kind, dedup, weak, repl);
+    }
+}
+#endif
+
+#if CONFIG_APP_F8_SCAN_LOOP || CONFIG_APP_F9_SCAN_LOOP
+// SSID / nom affichable : octets de contrôle remplacés par '?'.
 static void printable_ssid(const char *in, char *out, size_t len)
 {
     size_t i = 0;
@@ -263,6 +308,114 @@ static void printable_ssid(const char *in, char *out, size_t len)
         out[i] = (ch < 0x20 || ch == 0x7f) ? '?' : (char)ch;
     }
     out[i] = '\0';
+}
+#endif
+
+#if CONFIG_APP_F9_SCAN_LOOP
+static int cmp_ble_rssi_desc(const void *a, const void *b)
+{
+    return ((const ble_obs_t *)b)->rssi - ((const ble_obs_t *)a)->rssi;
+}
+
+static void print_ble_table(ble_obs_t *t, int n)
+{
+    static const char *const KIND[] = {"public", "statique", "RPA", "NRPA"};
+    qsort(t, (size_t)n, sizeof *t, cmp_ble_rssi_desc);
+    ESP_LOGI(TAG, "F9-T1 : %d appareils (adresse / nature / dBm / Tx / fabricant / apparence / UUID16 / "
+                  "drapeaux / nom)", n);
+    for (int i = 0; i < n; i++) {
+        const ble_obs_t *o = &t[i];
+        char name[32], mfg[12] = "-", tx[12] = "-", app[12] = "-", uu[20] = "";  // 12 : -Wformat-truncation=2
+        printable_ssid(o->name, name, sizeof name);
+        if (o->mfgr_id != 0xFFFF) {
+            snprintf(mfg, sizeof mfg, "%04X", o->mfgr_id);
+        }
+        if (o->tx_power != 127) {
+            snprintf(tx, sizeof tx, "%d", o->tx_power);
+        }
+        if (o->appearance != 0) {
+            snprintf(app, sizeof app, "%04X", o->appearance);
+        }
+        for (int k = 0, p = 0; k < o->n_uuid16 && p < (int)sizeof uu - 6; k++) {
+            p += snprintf(uu + p, sizeof uu - (size_t)p, "%s%04X", k ? "," : "", o->uuid16[k]);
+        }
+        ESP_LOGI(TAG, "%02x:%02x:%02x:%02x:%02x:%02x %-8s %4d %4s %-4s %-4s %-14s %s%s%s%s%s %s%s",
+                 o->addr[0], o->addr[1], o->addr[2], o->addr[3], o->addr[4], o->addr[5],
+                 KIND[o->addr_kind & 3], o->rssi, tx, mfg, app, uu[0] ? uu : "-",
+                 (o->flags & BOBS_CONN) ? "C" : "-", (o->flags & BOBS_SCAN) ? "S" : "-",
+                 (o->flags & BOBS_RSP) ? "R" : "-", (o->flags & BOBS_EXT) ? "E" : "-",
+                 (o->flags & BOBS_CODED) ? "L" : "-", name, (o->name[0] && !o->name_complete) ? " (court)" : "");
+    }
+}
+
+static void radio_loop_task(void *arg)
+{
+    (void)arg;
+    wifi_obs_t *w = heap_caps_calloc(WIFI_MAX, sizeof *w, MALLOC_CAP_SPIRAM);
+    ble_obs_t *b = heap_caps_calloc(BLE_MAX, sizeof *b, MALLOC_CAP_SPIRAM);
+    if (w == NULL || b == NULL) {
+        ESP_LOGE(TAG, "F9 : pas de mémoire pour les tables");
+        free(w);
+        free(b);
+        vTaskDelete(NULL);
+        return;
+    }
+    size_t min_start = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    int errors = 0, max_b = 0, max_named = 0;
+    uint32_t max_ms = 0;
+    for (int k = 1; k <= CONFIG_APP_F9_SCAN_COUNT; k++) {
+        uint16_t ign_w = 0, ign_b = 0;
+        int64_t t0 = esp_timer_get_time();
+        int nw = wifi_scan_run(w, WIFI_MAX, t0, false, &ign_w);
+        int64_t tb = esp_timer_get_time();
+        int nb = ble_scan_run(b, BLE_MAX, BLE_SCAN_MS, t0, &ign_b);
+        uint32_t ms_b = (uint32_t)((esp_timer_get_time() - tb) / 1000);
+        if (nw < 0 || nb < 0) {
+            errors++;
+            continue;
+        }
+        int named = 0, ext = 0, coded = 0;
+        for (int i = 0; i < nb; i++) {
+            named += b[i].name[0] != '\0';
+            ext += (b[i].flags & BOBS_EXT) != 0;
+            coded += (b[i].flags & BOBS_CODED) != 0;
+        }
+        ESP_LOGI(TAG, "F9 cycle %d/%d : Wi-Fi %d réseaux ; BLE %d appareils (%d nommés, %d étendus, %d Coded), "
+                      "%u rapports ignorés, %" PRIu32 " ms",
+                 k, CONFIG_APP_F9_SCAN_COUNT, nw, nb, named, ext, coded, ign_b, ms_b);
+        if (k == 1) {
+            print_ble_table(b, nb);
+        }
+        if (nb > max_b) {
+            max_b = nb;
+        }
+        if (named > max_named) {
+            max_named = named;
+        }
+        if (ms_b > max_ms) {
+            max_ms = ms_b;
+        }
+        if (k % 5 == 0) {
+            diag_print_mem("Wi-Fi + BLE");
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    size_t min_end = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    ESP_LOGI(TAG, "F9-T5 terminé : %d cycles, %d erreur(s), max %d appareils BLE (%d nommés), scan BLE le plus "
+                  "long %" PRIu32 " ms, minimum RAM interne %u -> %u o (%d o)",
+             CONFIG_APP_F9_SCAN_COUNT, errors, max_b, max_named, max_ms, (unsigned)min_start, (unsigned)min_end,
+             (int)min_end - (int)min_start);
+    diag_print_stack("radio_loop", NULL);
+    free(w);
+    free(b);
+    vTaskDelete(NULL);
+}
+#endif
+
+#if CONFIG_APP_F8_SCAN_LOOP
+static int cmp_rssi_desc(const void *a, const void *b)
+{
+    return ((const wifi_obs_t *)b)->rssi - ((const wifi_obs_t *)a)->rssi;
 }
 
 static void print_obs_table(wifi_obs_t *t, int n)
@@ -520,6 +673,7 @@ void app_main(void)
     selftest_f6();
     selftest_f7();
     selftest_f8();
+    selftest_f9();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif
@@ -576,6 +730,15 @@ void app_main(void)
 #endif
     } else {
         ESP_LOGE(TAG, "Wi-Fi indisponible : pas de scan");
+    }
+
+    if (ble_scan_init() == ESP_OK) {                // F9 étape 1 : coût de NimBLE
+        diag_print_mem("après BLE");
+#if CONFIG_APP_F9_SCAN_LOOP
+        xTaskCreate(radio_loop_task, "radio_loop", 4096, NULL, 2, NULL);
+#endif
+    } else {
+        ESP_LOGE(TAG, "BLE indisponible : pas de scan");
     }
 
     diag_print_mem("boot");                         // F2-01

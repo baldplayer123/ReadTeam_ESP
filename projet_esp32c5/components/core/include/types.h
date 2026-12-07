@@ -43,3 +43,31 @@ typedef struct {
     char     country[3];        // ex. "FR", vide si non annoncé
     uint16_t t_off_s;           // secondes depuis le début de session (instant du meilleur RSSI)
 } wifi_obs_t;
+
+// Observation BLE (F9) : un appareil vu pendant une session.
+#define BOBS_CONN   0x01      // connectable
+#define BOBS_SCAN   0x02      // scannable
+#define BOBS_RSP    0x04      // réponse de scan reçue
+#define BOBS_EXT    0x08      // annonce étendue (BLE 5)
+#define BOBS_CODED  0x10      // reçue sur Coded PHY (longue portée)
+
+// Nature de l'adresse
+#define BADDR_PUBLIC    0
+#define BADDR_STATIC    1     // aléatoire statique
+#define BADDR_RPA       2     // aléatoire résolvable (change toutes les ~15 min)
+#define BADDR_NRPA      3     // aléatoire non résolvable
+
+typedef struct {
+    uint8_t  addr[6];         // ordre d'affichage (octet de poids fort en premier)
+    uint8_t  addr_kind;       // BADDR_*
+    int8_t   rssi;            // max de la session
+    int8_t   tx_power;        // dBm annoncés, 127 = absent
+    uint8_t  flags;           // BOBS_*
+    uint8_t  n_uuid16;
+    uint8_t  name_complete;   // 1 si name est le nom complet (AD 0x09)
+    uint16_t mfgr_id;         // Company ID, 0xFFFF = absent
+    uint16_t appearance;      // 0 = absent
+    uint16_t uuid16[3];
+    char     name[32];        // octets quelconques (échapper en F12)
+    uint16_t t_off_s;         // secondes depuis le début de session (premier rapport)
+} ble_obs_t;

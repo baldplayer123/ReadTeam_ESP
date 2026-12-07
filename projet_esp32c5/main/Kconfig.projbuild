@@ -49,6 +49,20 @@ menu "Application"
         depends on APP_F8_SCAN_LOOP
         default 50
 
+    config APP_F9_SCAN_LOOP
+        bool "Test F9 : Wi-Fi puis BLE enchaînés"
+        default n
+        help
+            Après le démarrage, une tâche enchaîne APP_F9_SCAN_COUNT cycles
+            « scan Wi-Fi puis scan BLE (BLE_SCAN_MS) ». Le premier scan BLE est
+            affiché en entier (F9-T1) ; ensuite une ligne par cycle, et le
+            minimum de RAM interne au début et à la fin (F9-T5).
+
+    config APP_F9_SCAN_COUNT
+        int "Nombre de cycles du test F9"
+        depends on APP_F9_SCAN_LOOP
+        default 10
+
     config APP_F5_AT_STRESS
         bool "Test F5-T1/T2/T3 : deux tâches envoient AT+CSQ / AT+CEREG? en boucle"
         default n

@@ -31,5 +31,23 @@ const char *wifi_cipher_str(uint8_t cipher);
 // l'unicast n'a pas été lu), WPS, [ESS].
 void wifi_caps_str(const wifi_obs_t *o, char *b, size_t n);
 
-// --- F9 : scan BLE ---
+// --- F9 : scan BLE (BLE 5 étendu, 1M + Coded PHY, observateur seul) ---
+
+// Démarre NimBLE (contrôleur + hôte) et attend la synchronisation (5 s au plus).
 esp_err_t ble_scan_init(void);
+
+// Scan de duration_ms ; appareils dédoublonnés par adresse dans out[0..max-1].
+// Rend la main au plus tard duration_ms + 2 s après (F9-06). Retour : nombre d'appareils, -1 si erreur.
+int ble_scan_run(ble_obs_t *out, int max, int duration_ms, int64_t t0_us, uint16_t *ignored);
+
+// Décode les structures AD d'une annonce dans o (nom, Company ID, puissance, apparence, UUID 16 bits).
+// Faux si une structure est tronquée (les précédentes sont gardées). Pure.
+bool ble_adv_parse(ble_obs_t *o, const uint8_t *d, size_t len);
+
+// Nature d'une adresse (addr[0] = octet de poids fort). Pure.
+uint8_t ble_addr_kind(bool is_public, const uint8_t addr[6]);
+
+// Cherche l'appareil, sinon l'ajoute ; table pleine : remplace le plus faible s'il est plus faible,
+// compte un rapport ignoré. Garde le RSSI max. NULL si ignoré. Pure.
+ble_obs_t *ble_obs_find_or_add(ble_obs_t *out, int max, int *n, const uint8_t addr[6], uint8_t kind,
+                               int8_t rssi, uint16_t t_off_s, uint16_t *ignored);
