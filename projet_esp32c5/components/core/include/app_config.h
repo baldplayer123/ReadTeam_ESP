@@ -4,7 +4,11 @@
 
 // --- identité / cloud (F11-F13) ---
 #define DEVICE_ID            "esp32c5-01"
-#define MQTT_URI             "mqtt://broker.exemple:1883"   // identifiants/TLS : hors dépôt
+#define MQTT_URI             "mqtt://151.80.87.13:1883"     // broker du VPS (server/) ; sans TLS pour l'instant
+                                                            // MQTT_USER / MQTT_PASS : secrets.h (server/setup.sh)
+#define MQTT_KEEPALIVE_S     60         // F11-01 ; LWT publié après 1,5 × keepalive
+#define MQTT_RECONNECT_MS    10000      // F11-01 : nouvel essai toutes les 10 s
+#define MQTT_NET_TIMEOUT_MS  10000
 #define BOARD_NAME           "ESP32-C5-WROOM-1"
 
 // --- modem 4G A7670E (F3, F4) : câblage et liaison ---

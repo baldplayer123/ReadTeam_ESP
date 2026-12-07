@@ -21,6 +21,7 @@
 #include "gps.h"
 #include "scanners.h"
 #include "session.h"
+#include "cloud.h"
 #include "esp_wifi_types.h"   // WIFI_AUTH_* / WIFI_CIPHER_TYPE_* (selftest F8)
 
 static const char *TAG = "main";
@@ -716,6 +717,11 @@ void app_main(void)
         ESP_LOGE(TAG, "pas d'IP en %d s (APN, couverture ?)", MODEM_IP_TIMEOUT_MS / 1000);
     }
 
+    // F11 : client MQTT. Démarré même sans IP : il échoue puis réessaie seul toutes les 10 s.
+    if (cloud_start() != ESP_OK) {
+        ESP_LOGE(TAG, "client MQTT non démarré");
+    }
+
     if (gps_init() != ESP_OK) {                     // F7-01 : GNSS allumé une fois, au démarrage
         ESP_LOGW(TAG, "GNSS non allumé : nouvel essai à la première lecture");
     }
@@ -756,7 +762,7 @@ void app_main(void)
     diag_print_tasks();                             // F2-04 (debug)
     ESP_LOGI(TAG, "démarrage terminé");
 
-    // Provisoire jusqu'à cloud_task (F11) : supervision de la liaison chaque seconde (F4).
+    // Provisoire jusqu'à cloud_task (F12) : supervision de la liaison chaque seconde (F4).
     uint32_t last_reconnects = 0, last_hw_resets = 0;
 #if CONFIG_APP_F5_AT_STRESS
     int64_t f5t2_at = esp_timer_get_time() + ((int64_t)CONFIG_APP_F5_AT_STRESS_S + 10) * 1000000;

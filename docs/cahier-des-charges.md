@@ -108,7 +108,11 @@ projet_esp32c5/
 
 // --- identité / cloud (F11-F13) ---
 #define DEVICE_ID            "esp32c5-01"
-#define MQTT_URI             "mqtt://broker.exemple:1883"   // identifiants/TLS : hors dépôt
+#define MQTT_URI             "mqtt://151.80.87.13:1883"     // broker du VPS (server/) ; sans TLS pour l'instant
+                                                            // MQTT_USER / MQTT_PASS : secrets.h (server/setup.sh)
+#define MQTT_KEEPALIVE_S     60         // F11-01 ; LWT publié après 1,5 × keepalive
+#define MQTT_RECONNECT_MS    10000      // F11-01 : nouvel essai toutes les 10 s
+#define MQTT_NET_TIMEOUT_MS  10000
 #define BOARD_NAME           "ESP32-C5-WROOM-1"
 
 // --- modem 4G A7670E (F3, F4) : câblage et liaison ---
@@ -2176,6 +2180,8 @@ bool cloud_is_connected(void) { return xEventGroupGetBits(s_eg) & BIT_CONNECTED;
 6. Optionnel : TLS (F11-T5).
 
 **Points d'attention.** `e->topic` et `e->data` ne sont **pas** terminés par `\0` : toujours utiliser `topic_len` / `data_len`. Un message plus grand que `buffer.size` arrive en plusieurs `MQTT_EVENT_DATA` (`current_data_offset`, `total_data_len`). Le handler tourne dans la tâche MQTT : pas d'attente, pas de commande AT, pas de traitement long. `esp_mqtt_client_publish()` depuis le handler est permis. Le `client_id` doit être unique sur le broker : deux cartes avec le même identifiant se déconnectent mutuellement en boucle. Avec TLS, si `CONFIG_MBEDTLS_HAVE_TIME_DATE` est activé, la validité du certificat dépend de l'heure (F6) ; le TLS ajoute environ 30 à 40 Ko de RAM pendant la poignée de main.
+
+**Mise en œuvre retenue.** Broker : Mosquitto du dossier `server/` (VPS), port 1883 sans TLS, mot de passe et ACL par compte ; les identifiants du boîtier (`MQTT_USER`, `MQTT_PASS`) sont écrits dans `secrets.h` par `server/setup.sh`, et passés à `.credentials` seulement s'ils sont définis. Tableau de bord local au VPS (tunnel SSH). Pour épargner la RAM interne, esp-mqtt est placé en PSRAM (`sdkconfig.defaults`) : pile de la tâche (`CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY`), tampons et outbox. Conséquence : **aucune écriture flash ni NVS dans le handler MQTT** (cache désactivé pendant l'écriture, PSRAM inaccessible) ; en F13, la sauvegarde de l'intervalle se fait dans `scan_task` sur `NOTIF_RECONF`, pas dans `on_command()`. `cloud_get_stats()` donne les compteurs F11-07. En attendant F13, `MQTT_EVENT_DATA` journalise topic, taille et début du contenu.
 
 **Logs.** I : connecté (numéro). W : déconnecté. E : erreur avec type et code. D : chaque message reçu (topic, taille).
 

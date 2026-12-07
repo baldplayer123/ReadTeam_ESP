@@ -195,3 +195,18 @@ Provisoire : un seul emplacement de session en PSRAM (file réelle en F12) ; int
 | F10-T5 / F10-06 | OK (refus) | 59 et 3601 refusés (W), 60 accepté à 232 058 ms ; session suivante attendue à ≈ 242 s (60 s après le début de la #6) : à confirmer |
 
 Pile `scan_task` : 2 040 o jamais utilisés sur 4 096 (marge > 1 Ko : taille gardée). RAM interne minimum stable entre sessions (68 004 → 67 900 o).
+
+## F11 — Connexion MQTT, présence et LWT (2026-12-07)
+
+Broker : Mosquitto du dossier `server/` sur le VPS (port 1883, **sans TLS**, mot de passe + ACL par compte), tableau de bord local au VPS (tunnel SSH). esp-mqtt en PSRAM : pile de la tâche, tampons, outbox (`sdkconfig.defaults`) ; d'où l'interdiction d'écrire en flash/NVS dans le handler (sauvegarde de l'intervalle F13 à faire dans `scan_task`).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build | OK | Sans avertissement |
+| F11-T1 / F11-02 | OK | `connecté au broker (n°1)` à 34,4 s après le démarrage ; `online` retenu reçu par `mosquitto_sub` (compte `server`) ; abonnement à `cmd` |
+| F11-T4 | OK | `mosquitto_pub … cmd -m hello` → `reçu ecole/esp32c5-01/cmd : 5 o : hello`, sans caractère parasite |
+| F11-T2 (LWT) | à faire | Alimentation coupée : `offline` attendu entre 60 et 120 s |
+| F11-T3 | à faire | Antenne retirée 3 min : reconnexion et `online` < 60 s après le retour de l'IP |
+| F11-05 | partiel | Chemin d'erreur non encore provoqué (mauvais mot de passe → code 5 attendu) |
+
+**RAM interne.** Minimum après démarrage complet : 69 204 o (F10 : ≈ 68 000 o), puis 65 780 o après la première session (F10 : ≈ 67 900 o) : MQTT ne coûte pratiquement rien en RAM interne grâce à la PSRAM (seul le TCB de la tâche et les sockets lwIP restent en interne). À surveiller sur plusieurs sessions (le minimum doit se stabiliser). Pile `mqtt_task` : 5 056 o jamais utilisés sur 6 144 (en PSRAM).
