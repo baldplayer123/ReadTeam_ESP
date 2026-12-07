@@ -7,3 +7,17 @@
   - profil « véhicule » : 1 passe Wi-Fi (≈ 5 s ; la 2e n'apporte que ≈ 12 % de réseaux), BLE 5 s ou aucun, session ≈ 10 s ;
   - réglages à rendre modifiables à distance par MQTT (F13) : intervalle, nombre de passes Wi-Fi, durée BLE.
   - Conséquences à vérifier : remplissage de la file hors ligne (F12) et volume de données 4G en continu.
+
+## F15 — à faire
+
+- [ ] Build debug + release (dépendance `esp_timer` de `gps` corrigée) puis tests F15-T1 à T9
+      (liste et critères dans `docs/journal.md`).
+- [ ] Portail en **réseau ouvert** : ne l'activer que pour la session de configuration (durée bornée) ;
+      les commandes `web`/`pause`/`resume`/`sta` restent réservées au C2 authentifié.
+- [ ] Trancher la durée d'inactivité du portail (`MAINT_TIMEOUT_S`, 600 s) selon l'usage terrain.
+
+## Evil twin (lab)
+
+- [ ] N'utiliser le travail `evil` que sur des réseaux et appareils autorisés (lab / engagement) ;
+      la page factice remonte les identifiants en clair sur `ack` (stockés en SQLite côté C2).
+- [ ] Décider si la capture doit être chiffrée/limitée côté serveur avant un usage hors lab.

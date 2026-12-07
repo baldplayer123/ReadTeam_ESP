@@ -2,7 +2,7 @@
 import { getNetworks } from "../api.js";
 import { on } from "../store.js";
 import { showNetwork } from "../networkDetail.js";
-import { esc, mfgrName, band, secClass, rssiClass, debounce } from "../ui/dom.js";
+import { esc, mfgrName, band, rssiClass, debounce } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
 export function mount(root, ctx) {

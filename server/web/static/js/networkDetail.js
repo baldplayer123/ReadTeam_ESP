@@ -1,6 +1,6 @@
 // Fiche détaillée d'un réseau (drawer) + historique RSSI. Partagé par les vues Réseaux et Carte.
 import { getNetwork, getHistory } from "./api.js";
-import { esc, ago, utc, num, mfgrName, band, secClass, rssiClass, rssiBars } from "./ui/dom.js";
+import { esc, ago, num, mfgrName, band, secClass, rssiClass, rssiBars } from "./ui/dom.js";
 import { openDrawer } from "./ui/drawer.js";
 import { timeSeries } from "./ui/charts.js";
 import { state } from "./store.js";

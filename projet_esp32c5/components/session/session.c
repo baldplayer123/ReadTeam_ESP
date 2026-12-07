@@ -10,6 +10,7 @@
 #include "app_config.h"
 #include "diag.h"
 #include "session.h"
+#include "radio.h"
 #include "gps.h"
 #include "scanners.h"
 #include "cloud.h"
@@ -162,12 +163,14 @@ static void scan_task(void *arg)
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
     int64_t last = 0, next = esp_timer_get_time();              // première session : tout de suite
     for (;;) {
+        radio_scan_gate();                                      // F15 : se garer si un travail tient la radio
         int64_t now = esp_timer_get_time();
         if (now < next) {
             uint32_t bits = 0, ms = (uint32_t)((next - now) / 1000);
             // Attente interruptible, découpée en tranches pour nourrir le watchdog (jamais vTaskDelay).
             xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(ms < WDT_SLICE_MS ? ms : WDT_SLICE_MS));
             esp_task_wdt_reset();
+            radio_scan_gate();                                  // F15 : jusqu'à 10 s d'attente ici
             if (bits & NOTIF_RECONF) {
                 next = last + (int64_t)s_interval_s * 1000000;
                 settings_save_if_dirty();

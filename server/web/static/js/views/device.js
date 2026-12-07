@@ -1,7 +1,7 @@
 // Vue Module : fiches des modules et jauges d'état.
 import { on, state, setDevice } from "../store.js";
 import { sendCommand } from "../api.js";
-import { esc, ago, num, kb, clock, emptyState } from "../ui/dom.js";
+import { esc, ago, num, kb, emptyState } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
 const sigPct = (rssi) => rssi == null ? 0 : Math.max(0, Math.min(100, ((rssi + 100) / 70) * 100));
@@ -61,6 +61,7 @@ export function mount(root, ctx) {
               <dt>Firmware</dt><dd>${st.fw ? esc(st.fw) : "—"}</dd>
               <dt>Démarrages</dt><dd>${st.boots != null ? `${esc(st.boots)} (${esc(st.reset || "?")})` : "—"}</dd>
               <dt>Uptime</dt><dd>${st.up_s != null ? `${Math.floor(st.up_s / 3600)} h ${Math.floor((st.up_s % 3600) / 60)} min` : "—"}</dd>
+              <dt>Travail radio</dt><dd>${st.radio ? esc(st.radio) : "aucun"}</dd>
               <dt>Intervalle</dt><dd>${st.interval === 0 ? "continu" : st.interval != null ? `${esc(st.interval)} s` : "—"}</dd>
               <dt>Session file</dt><dd>${st.queue != null ? `${esc(st.queue)} en attente · ${esc(st.sent ?? 0)} envoyées${st.dropped ? ` · ${esc(st.dropped)} perdues` : ""}` : "—"}</dd>
               <dt>GNSS</dt><dd>${fix == null ? "—" : fix < 0 ? "jamais de position" : `dernier fix ${esc(fixTxt)}`}</dd>

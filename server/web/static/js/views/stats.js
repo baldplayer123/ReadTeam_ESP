@@ -2,7 +2,7 @@
 import { getStats } from "../api.js";
 import { on, state } from "../store.js";
 import { bars, timeSeries, kill } from "../ui/charts.js";
-import { esc, num, mfgrName, debounce } from "../ui/dom.js";
+import { num, mfgrName, debounce } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
 export function mount(root, ctx) {

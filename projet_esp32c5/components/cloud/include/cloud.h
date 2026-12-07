@@ -50,3 +50,9 @@ typedef esp_err_t (*cloud_cmd_handler_t)(const char *cmd, const struct cJSON *re
 
 // À appeler avant cloud_start().
 void cloud_set_command_handler(cloud_cmd_handler_t fn);
+
+// --- État d'un travail radio (F15) : publie nom + résultat sur ecole/<id>/ack ---
+esp_err_t cloud_publish_job_state(const char *job, esp_err_t err);
+
+// --- Capture du portail « evil twin » (lab) : publie les identifiants soumis sur ecole/<id>/ack ---
+esp_err_t cloud_publish_capture(const char *ssid, const char *user, const char *pass);

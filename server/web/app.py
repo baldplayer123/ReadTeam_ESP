@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 import bridge
 import db
@@ -173,17 +173,24 @@ def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
         return True
 
 
+ALLOWED_CMDS = ("scan", "interval", "status", "evil", "pause", "resume", "sta")
+
+
 class Command(BaseModel):
     device: str
     cmd: str
     s: int | None = None
+    dur: int | None = None
+    ssid: str | None = None
+    pass_: str | None = Field(default=None, alias="pass")
+    model_config = ConfigDict(populate_by_name=True)
 
 
 @app.post("/api/cmd")
 def command(c: Command):
     if not _DEVICE_RE.match(c.device):
         raise HTTPException(400, "module invalide")
-    if c.cmd not in ("scan", "interval", "status"):
+    if c.cmd not in ALLOWED_CMDS:
         raise HTTPException(400, "commande inconnue")
     if not _rate_ok(c.device):
         raise HTTPException(429, "trop de commandes, réessayez dans quelques secondes")
@@ -194,6 +201,20 @@ def command(c: Command):
         if c.s != 0 and not (60 <= c.s <= 3600):
             raise HTTPException(400, "intervalle hors bornes (0 ou 60–3600 s)")
         payload["s"] = c.s
+    elif c.cmd == "evil":
+        dur = c.dur if c.dur and 0 < c.dur <= 86400 else 600
+        payload["dur"] = dur
+        if not c.ssid or not (1 <= len(c.ssid) <= 32):
+            raise HTTPException(400, "SSID cible requis (1–32 caractères)")
+        payload["ssid"] = c.ssid
+    elif c.cmd == "sta":
+        if not c.ssid or not (1 <= len(c.ssid) <= 32):
+            raise HTTPException(400, "SSID requis (1–32 caractères)")
+        if c.pass_ is not None and len(c.pass_) > 63:
+            raise HTTPException(400, "mot de passe trop long (63 max)")
+        payload["ssid"] = c.ssid
+        if c.pass_:
+            payload["pass"] = c.pass_
     try:
         return {"rid": bridge.send_command(c.device, payload)}
     except RuntimeError as e:

@@ -3,6 +3,7 @@
 #include <string.h>     // strerror
 #include "esp_check.h"
 #include "esp_log.h"
+#include "cJSON.h"
 #include "diag.h"
 #include "cloud.h"
 #include "cloud_priv.h"
@@ -21,6 +22,52 @@ static volatile uint32_t s_connects, s_disconnects;     // F11-07
 #define PUBACK_RING 8
 static volatile int s_puback[PUBACK_RING] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static volatile unsigned s_puback_pos;
+
+esp_err_t cloud_publish_job_state(const char *job, esp_err_t err)
+{
+    if (g_mqtt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(o, "cmd", "job");
+    cJSON_AddStringToObject(o, "job", job != NULL ? job : "?");
+    cJSON_AddBoolToObject(o, "ok", err == ESP_OK);
+    cJSON_AddStringToObject(o, "err", esp_err_to_name(err));
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (body == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ack"), body, (int)strlen(body), 1, 0);
+    cJSON_free(body);
+    return mid < 0 ? ESP_FAIL : ESP_OK;
+}
+
+esp_err_t cloud_publish_capture(const char *ssid, const char *user, const char *pass)
+{
+    if (g_mqtt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(o, "cmd", "capture");
+    cJSON_AddStringToObject(o, "ssid", ssid != NULL ? ssid : "");
+    cJSON_AddStringToObject(o, "user", user != NULL ? user : "");
+    cJSON_AddStringToObject(o, "pass", pass != NULL ? pass : "");
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (body == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ack"), body, (int)strlen(body), 1, 0);
+    cJSON_free(body);
+    return mid < 0 ? ESP_FAIL : ESP_OK;
+}
 
 bool cloud_puback_seen(int mid)
 {

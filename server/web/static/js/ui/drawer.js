@@ -1,5 +1,5 @@
-// Panneau latéral de détails.
 import { $ } from "./dom.js";
+// Panneau latéral de détails.
 
 let openCount = 0;
 let lastFocus = null;

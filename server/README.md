@@ -8,7 +8,7 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
 | `wigle` | fichier WiGLE CSV 1.6 complet | observations, réseaux agrégés, carte |
 | `sessions` | résumé JSON de session | onglet Sessions |
 | `ack` | réponse JSON à une commande | onglet Commandes, état du module |
-| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"status","rid":n}` | boutons de l'onglet Commandes |
+| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"status"\|"evil"\|"pause"\|"resume"\|"sta","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin lab, pause/reprise, connexion STA) |
 
 - `mqtt/` : Mosquitto, mot de passe + ACL par compte, **sans TLS** pour l'instant (port 1883).
 - `web/` : FastAPI + paho-mqtt + SQLite ; page `static/` qui se met à jour seule (fetch toutes les 5 s).
@@ -22,6 +22,9 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
   avec historique RSSI, carte Leaflet + clusters, statistiques (uPlot) et palette `Ctrl+K`.
   Endpoints ajoutés : `/api/networks/<mac>`, `/api/networks/<mac>/history`, `/api/stats`,
   pagination `offset` sur `/api/sessions` et `/api/networks`, filtres `type`/`since` sur l'export.
+  Console de travail (popup) générique pour suivre un job radio en direct (Evil Twin, futurs travaux) :
+  `js/ui/jobConsole.js`, extensible par `registerJobPayloadHandler()`.
+  Purge des données : `POST /api/data/clear` (`scope` = `captures` | `commands` | `all`, `confirm` = `EFFACER`).
   Assets front vendorisés dans `web/static/vendor/` (démo hors ligne) ; CSP et rate-limit sur `/api/cmd`.
 
 - `remote-setup.sh` ne recrée le broker que si `mosquitto.conf`, `acl` ou `passwd` ont changé : redéployer

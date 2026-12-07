@@ -1,6 +1,6 @@
 #pragma once
 #include "sdkconfig.h"
-#include "secrets.h"     // AP_PASS, identifiants : hors dépôt (copie de secrets.h.example)
+#include "secrets.h"     // identifiants : hors dépôt (copie de secrets.h.example)
 
 // --- identité / cloud (F11-F13) ---
 #define DEVICE_ID            "esp32c5-01"
@@ -104,11 +104,14 @@
 #define RADIO_TASK_PRIO      4
 #define RADIO_TASK_STACK     4096
 #define RADIO_QUEUE_LEN      4          // file FIFO des travaux
-#define AP_SSID              "esp32c5-cfg"
-// AP_PASS (>= 8 car.) : dans secrets.h
+#define AP_SSID              "esp32c5-cfg"   // SoftAP OUVERT (portail captif, sans mot de passe)
 #define AP_CHANNEL           6
 #define AP_MAX_CONN          4
 #define PORTAL_DNS_STACK     3072       // tâche DNS captif, vit le temps du travail portal
+#define PORTAL_DNS_PORT      53         // DNS captif (toute requête -> 192.168.4.1)
+#define PORTAL_HTTP_STACK    4096       // pile du serveur HTTP du portail
+#define PORTAL_HTTP_SOCKETS  4          // connexions HTTP simultanées
+#define STA_TIMEOUT_S        60         // travail sta : attente de l'IP
 #define MAINT_TIMEOUT_S      600
 #define CLOUD_TASK_STACK     4096
 #define CLOUD_TASK_PRIO      3

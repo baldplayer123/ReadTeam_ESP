@@ -1,5 +1,5 @@
 // Palette de commandes (Ctrl+K) : navigation, actions, recherche de réseaux.
-import { $, esc } from "./dom.js";
+import { esc } from "./dom.js";
 import { getNetworks } from "../api.js";
 
 const ICONS = {

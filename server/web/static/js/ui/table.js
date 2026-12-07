@@ -1,5 +1,5 @@
 // Table triable et paginée (côté client).
-import { esc, el } from "./dom.js";
+import { esc } from "./dom.js";
 
 export function createTable(host, opts) {
   const cfg = {

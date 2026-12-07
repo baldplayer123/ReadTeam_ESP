@@ -5,6 +5,7 @@
 #include "diag.h"
 #include "cellular.h"
 #include "cloud.h"
+#include "radio.h"
 #include "session.h"
 #include "gps.h"
 #include "status.h"
@@ -38,6 +39,10 @@ void app_status_json(cJSON *r)
     }
     cJSON_AddNumberToObject(r, "fix_age_s", gps_last_fix_age_s());   // -1 si jamais
     cJSON_AddNumberToObject(r, "mqtt_conn", mqtt_up);
+    const char *job = radio_current_name();
+    if (job != NULL && job[0] != '\0') {
+        cJSON_AddStringToObject(r, "radio", job);                 // F15 : travail en cours
+    }
     cJSON_AddNumberToObject(r, "ppp_restarts", ppp);
     cJSON_AddNumberToObject(r, "modem_resets", hw);
     cJSON_AddNumberToObject(r, "interval", session_get_interval());

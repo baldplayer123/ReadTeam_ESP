@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,8 @@
 #include "gps.h"
 #include "scanners.h"
 #include "session.h"
+#include "radio.h"
+#include "jobs.h"
 #include "cloud.h"
 #include "wigle.h"
 #include "civil_time.h"
@@ -776,6 +779,44 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         app_status_json(rep);
         return ESP_OK;
     }
+    // F15 : travaux radio (l'arbitre les sérialise et rend la radio au scan).
+    if (strcmp(cmd, "evil") == 0) {
+        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
+        uint32_t dur = (cJSON_IsNumber(d) && d->valuedouble > 0) ? (uint32_t)d->valuedouble : 0;
+        if (!cJSON_IsString(ssid) || ssid->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t e = job_submit_evil(ssid->valuestring, dur);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
+    if (strcmp(cmd, "pause") == 0) {
+        esp_err_t e = job_submit_pause();
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
+    if (strcmp(cmd, "resume") == 0) {
+        radio_stop_current();
+        return ESP_OK;
+    }
+    if (strcmp(cmd, "sta") == 0) {
+        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
+        const cJSON *pass = cJSON_GetObjectItemCaseSensitive(req, "pass");
+        if (!cJSON_IsString(ssid) || ssid->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        const char *p = (cJSON_IsString(pass) && pass->valuestring != NULL) ? pass->valuestring : NULL;
+        esp_err_t e = job_submit_sta(ssid->valuestring, p, 0);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
     return ESP_ERR_NOT_FOUND;
 }
 
@@ -854,7 +895,8 @@ void app_main(void)
 #endif
 
     diag_print_mem("avant Wi-Fi");                  // F8 étape 1 : coût du pilote Wi-Fi
-    if (wifi_scan_init() == ESP_OK) {
+    bool wifi_ok = wifi_scan_init() == ESP_OK;
+    if (wifi_ok) {
         diag_print_mem("après Wi-Fi");
 #if CONFIG_APP_F8_SCAN_LOOP
         xTaskCreate(wifi_loop_task, "wifi_loop", 4096, NULL, 2, NULL);
@@ -870,6 +912,10 @@ void app_main(void)
 #endif
     } else {
         ESP_LOGE(TAG, "BLE indisponible : pas de scan");
+    }
+
+    if (wifi_ok && radio_start() != ESP_OK) {       // F15 : arbitre prêt avant la première session
+        ESP_LOGE(TAG, "arbitre radio non démarré");
     }
 
 #if !CONFIG_APP_F8_SCAN_LOOP && !CONFIG_APP_F9_SCAN_LOOP    // les tests F8/F9 occupent déjà la radio
