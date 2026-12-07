@@ -18,6 +18,22 @@ menu "Application"
             appelle esp_restart() ; après un reset SW, elle appelle abort().
             Le reset suivant (PANIC) laisse le firmware démarrer normalement.
 
+    config APP_GNSS_PROBE
+        bool "F7 étape 2 : sonde des commandes GNSS du modem (réponses brutes)"
+        default n
+        help
+            Après l'IP, envoie les commandes GNSS candidates (série A76xx et SIM7600)
+            et journalise les réponses brutes, pour écrire gps_parse() sur des
+            réponses réelles.
+
+    config APP_F7_GPS_LOOP
+        bool "Test F7-T2/T3/T4 : lecture GNSS en boucle"
+        default n
+        help
+            Après le démarrage, une tâche lit la position en boucle (gps_read,
+            GPS_WAIT_S) et publie un bilan toutes les 60 s : lectures, fix,
+            délais dépassés, IP conservée ou non.
+
     config APP_F5_AT_STRESS
         bool "Test F5-T1/T2/T3 : deux tâches envoient AT+CSQ / AT+CEREG? en boucle"
         default n

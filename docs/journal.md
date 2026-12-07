@@ -103,3 +103,28 @@ Câblage : A7670E RX ← GPIO4, TX → GPIO5, sans RTS/CTS, UART1 115 200 bauds,
 | F5-T2, F5-T3 | reporté | `AT+COPS=?` 1 s ; appel pendant une récupération |
 
 RAM : avec les deux tâches de test (2 × 3 Ko de pile), RAM interne libre 264 411 o, minimum 232 032 o.
+
+## F6 — Heure système (2026-12-07)
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement |
+| F6-T4 | ÉCHEC puis OK | `80/01/06` (horloge modem non réglée) accepté comme 2080 ; années limitées à 2025..2069 ; relancé : OK (+04, −08, année 80, ERROR) |
+| F6-T1 / F6-01 | OK | `SNTP démarré (pool.ntp.org)` à 29,67 s → `heure réglée (SNTP) : 2026-12-07 17:09:59 UTC` à 30,51 s (0,84 s après le démarrage de SNTP) ; cohérent avec l'heure du PC |
+| F6-T2 (serveur SNTP inexistant → repli modem) | reporté | |
+| F6-T3 (session avant l'IP : t = 0) | en F10 | |
+
+## F7 — Position GNSS (2026-12-07)
+
+Sonde des commandes (firmware modem `A011B05A7670M7_F`) : `AT+CGNSSPWR?` → `+CGNSSPWR: 0,0,1,0` ; `AT+CGNSSPWR=1` → OK (`1,0,1,0` après 5 s) ; `AT+CGPS?` → ERROR (commande SIM7600) ; `AT+CGNSSINFO` et `AT+CGPSINFO` → ERROR pendant ~5 s après l'allumage, puis `,,,,,,,,` sans fix. Retenu : allumage `AT+CGNSSPWR=1`, lecture `AT+CGNSSINFO` (satellites + HDOP, comme dans le projet précédent `redteam_esp`). Forme réelle avec fix : `+CGNSSINFO: 3,16,,05,00,<lat décimal>,N,<lon décimal>,E,…` (champ GLONASS vide).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement |
+| F7-T1 | OK | `gps_parse()` : CGPSINFO (cahier, S/W, sans fix, illisible, (0,0)), ERROR, CGNSSINFO (décimal, NMEA, sans fix, forme A7670E) |
+| F7-T4 / F7-02 | OK | Intérieur, 17 lectures : `pas de fix en 10 s`, chaque lecture rend la main en 10 002 ms, IP jamais perdue |
+| F7-T5 / F7-06 | OK | Antenne à la fenêtre, démarrage à froid : `premier fix 51 s après l'allumage du GNSS (80 s après le démarrage)`, 21 satellites, HDOP 1,5 à 2,8 |
+| F7-T2 | OK (partiel) | Une lecture par seconde, chaque fois avec fix (15 ms) ; position cohérente avec le lieu réel (vérifiée sur carte) ; dérive de quelques dizaines de mètres près de la fenêtre |
+| F7-T3 | partiel | Lectures chaque seconde pendant ~30 s avec PPP actif : aucune perte d'IP ; à refaire 10 min avec MQTT (F11) |
+
+Pile de `gps_loop` (4 096 o) : 2 572 o jamais utilisés (avec `%f` dans les logs).

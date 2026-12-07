@@ -142,6 +142,108 @@ static void selftest_f6(void)
 }
 #endif
 
+#if CONFIG_APP_SELFTEST
+// F7-T1 : décodage de réponses GNSS (exemple du cahier, format réel A7670, sans fix, illisibles).
+static bool near(double a, double b)
+{
+    return a - b < 1e-5 && b - a < 1e-5;
+}
+
+static void selftest_f7(void)
+{
+    gps_position_t p;
+    bool a = gps_parse("+CGPSINFO: 4851.3960,N,00221.1320,E,071226,123300.0,35.0,0.0,0", &p) && p.valid &&
+             near(p.lat, 48.85660) && near(p.lon, 2.35220) && p.utc == 1796646780LL;
+    bool b = gps_parse("+CGPSINFO: 3345.123456,S,07037.654321,W,071226,123300.00,520.4,0.000,", &p) && p.valid &&
+             near(p.lat, -33.752058) && near(p.lon, -70.627572);
+    bool c = gps_parse("+CGPSINFO: ,,,,,,,,", &p) && !p.valid;
+    bool d = !gps_parse("ERROR", &p) && !p.valid;
+    bool e = !gps_parse("+CGPSINFO: 48A1.0,N,00221.1320,E,071226,123300.0,35.0,0.0,0", &p);
+    bool f = gps_parse("+CGPSINFO: 0000.0000,N,00000.0000,E,071226,123300.0,0.0,0.0,0", &p) && !p.valid;
+    // +CGNSSINFO (A76xx), degrés décimaux puis NMEA : satellites = 6+3+2+1, HDOP 0.9.
+    bool g = gps_parse("+CGNSSINFO: 3,06,03,02,01,48.856600,N,2.352200,E,071226,123300.00,35.0,0.000,,1.5,0.9,1.2", &p) &&
+             p.valid && near(p.lat, 48.8566) && near(p.lon, 2.3522) && p.n_sat == 12 && p.hdop > 0.89f &&
+             p.hdop < 0.91f && p.utc == 1796646780LL;
+    bool h = gps_parse("+CGNSSINFO: 3,06,03,02,01,4851.396000,N,00221.132000,E,071226,123300.00,35.0,0.000,,1.5,0.9,1.2", &p) &&
+             p.valid && near(p.lat, 48.8566) && near(p.lon, 2.3522);
+    bool i = gps_parse("+CGNSSINFO: ,,,,,,,,", &p) && !p.valid;
+    // Forme réelle relevée sur l'A7670E (GLONASS vide, 16 GPS + 5 Galileo), coordonnées fictives.
+    bool j = gps_parse("+CGNSSINFO: 3,16,,05,00,48.856600,N,2.352200,E,071226,123300.00,142.0,0.0,,2.1,1.5,1.4", &p) &&
+             p.valid && p.n_sat == 21 && near(p.lat, 48.8566);
+    if (a && b && c && d && e && f && g && h && i && j) {
+        ESP_LOGI(TAG, "selftest F7-T1 OK : CGPSINFO (cahier, S/W, sans fix, illisible, (0,0)), ERROR, "
+                      "CGNSSINFO (décimal, NMEA, sans fix, forme A7670E)");
+    } else {
+        ESP_LOGE(TAG, "selftest F7-T1 ÉCHEC (cahier %d, S/W %d, sans fix %d, ERROR %d, illisible %d, (0,0) %d, "
+                      "CGNSS déc %d, CGNSS NMEA %d, CGNSS vide %d, A7670E %d)", a, b, c, d, e, f, g, h, i, j);
+    }
+}
+#endif
+
+#if CONFIG_APP_F7_GPS_LOOP
+// F7-T2/T3/T4 : lectures en boucle, PPP actif ; la supervision (F4) tourne en parallèle dans main.
+static void gps_loop_task(void *arg)
+{
+    (void)arg;
+    uint32_t reads = 0, fixes = 0, timeouts = 0, ip_lost = 0;
+    int64_t next_report = esp_timer_get_time() + 60 * 1000000LL;
+    for (;;) {
+        gps_position_t p;
+        int64_t t0 = esp_timer_get_time();
+        esp_err_t err = gps_read(&p, GPS_WAIT_S);
+        uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        reads++;
+        if (err == ESP_OK) {
+            fixes++;
+        } else {
+            timeouts++;
+            if (ms > (GPS_WAIT_S + 2) * 1000U) {
+                ESP_LOGE(TAG, "F7-T4 : gps_read a rendu la main en %" PRIu32 " ms (> %d s)", ms, GPS_WAIT_S + 2);
+            }
+        }
+        if (!cellular_is_connected()) {
+            ip_lost++;
+        }
+        if (esp_timer_get_time() >= next_report) {
+            ESP_LOGI(TAG, "F7 boucle : %" PRIu32 " lectures, %" PRIu32 " fix, %" PRIu32 " sans fix, "
+                          "IP absente %" PRIu32 " fois, dernière lecture %" PRIu32 " ms",
+                     reads, fixes, timeouts, ip_lost, ms);
+            diag_print_stack("gps_loop", NULL);
+            next_report += 60 * 1000000LL;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+#endif
+
+#if CONFIG_APP_GNSS_PROBE
+// F7 étape 2 : relever les vraies réponses du modem avant d'écrire gps_parse().
+static void gnss_probe_cmd(const char *cmd, uint32_t timeout_ms)
+{
+    char r[CELLULAR_AT_BUF_LEN];
+    esp_err_t err = cellular_at(cmd, r, sizeof r, timeout_ms);
+    ESP_LOGI(TAG, "sonde GNSS %-15s -> %-16s \"%s\"", cmd, esp_err_to_name(err), r);
+}
+
+static void gnss_probe(void)
+{
+    ESP_LOGW(TAG, "sonde GNSS : réponses brutes à copier pour F7");
+    gnss_probe_cmd("ATI", 1000);                    // modèle et révision du firmware du modem
+    gnss_probe_cmd("AT+CGMR", 1000);
+    gnss_probe_cmd("AT+CGNSSPWR?", 1000);           // série A76xx
+    gnss_probe_cmd("AT+CGNSSPWR=1", 3000);
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    gnss_probe_cmd("AT+CGNSSPWR?", 1000);
+    gnss_probe_cmd("AT+CGPS?", 1000);               // série SIM7600 (pour comparaison)
+    for (int i = 0; i < 6; i++) {
+        gnss_probe_cmd("AT+CGNSSINFO", 2000);
+        gnss_probe_cmd("AT+CGPSINFO", 2000);
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    ESP_LOGW(TAG, "sonde GNSS terminée");
+}
+#endif
+
 #if CONFIG_APP_F5_AT_STRESS
 // F5-T1 : chaque réponse doit correspondre à sa commande ; F5-T3 : pendant une récupération,
 // cellular_at() doit rendre ESP_ERR_INVALID_STATE immédiatement.
@@ -255,6 +357,7 @@ void app_main(void)
     selftest_f2_alloc_fail();
     selftest_f5();
     selftest_f6();
+    selftest_f7();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif
@@ -289,11 +392,19 @@ void app_main(void)
 #if CONFIG_APP_F5_AT_STRESS
         at_stress_start();
 #endif
+#if CONFIG_APP_GNSS_PROBE
+        gnss_probe();
+#endif
     } else {
         ESP_LOGE(TAG, "pas d'IP en %d s (APN, couverture ?)", MODEM_IP_TIMEOUT_MS / 1000);
     }
 
-    ESP_ERROR_CHECK(gps_init());                    // squelette F7 (ligne D, test F1-T3)
+    if (gps_init() != ESP_OK) {                     // F7-01 : GNSS allumé une fois, au démarrage
+        ESP_LOGW(TAG, "GNSS non allumé : nouvel essai à la première lecture");
+    }
+#if CONFIG_APP_F7_GPS_LOOP
+    xTaskCreate(gps_loop_task, "gps_loop", 4096, NULL, 2, NULL);
+#endif
 
     diag_print_mem("boot");                         // F2-01
     diag_print_stack("main", NULL);                 // F2-02 (scan_task / cloud_task à partir de F10 / F11)

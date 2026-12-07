@@ -55,9 +55,11 @@
 #define SCAN_TASK_PRIO       3
 #define WDT_SLICE_MS         10000      // attente découpée pour nourrir le watchdog (F10)
 
-// --- GNSS (F7) : commandes selon le modem, A VERIFIER ---
-#define GNSS_CMD_ON          "AT+CGPS=1"
-#define GNSS_CMD_READ        "AT+CGPSINFO"
+// --- GNSS (F7) : SIMCom A7670E (firmware A011B05A7670M7_F), vérifié par la sonde ---
+#define GNSS_CMD_ON          "AT+CGNSSPWR=1"   // série A76xx (AT+CGPS=1 : SIM7600)
+#define GNSS_CMD_READ        "AT+CGNSSINFO"    // A76xx : position + satellites + HDOP
+#define GNSS_CMD_STATUS      "AT+CGNSSPWR?"    // "+CGNSSPWR: 1,..." si allumé
+#define GNSS_READ_TIMEOUT_MS 1000
 #define GPS_WAIT_S           10
 #define AT_TIMEOUT_MS        3000
 #define GNSS_UERE_M          5.0f       // precision estimee = HDOP x 5 m (F12)

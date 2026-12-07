@@ -1,4 +1,4 @@
-idf_component_register(SRCS "gps.c"
+idf_component_register(SRCS "gps.c" "gps_parse.c"
                        INCLUDE_DIRS "include"
                        REQUIRES core cellular)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/warnings.cmake)   # voir « Options de compilation C »

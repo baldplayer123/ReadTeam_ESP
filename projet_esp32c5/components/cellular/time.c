@@ -6,6 +6,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "app_config.h"
+#include "civil_time.h"
 #include "cellular.h"
 
 // F6 : heure système UTC. SNTP par la 4G, horloge du modem (AT+CCLK?) en secours.
@@ -57,18 +58,6 @@ bool time_is_valid(void)
     return (long long)time(NULL) > EPOCH_2025;
 }
 
-// Jours depuis 1970-01-01 pour une date du calendrier grégorien (algorithme « days from civil »).
-// Calcul pur : ne dépend pas du fuseau horaire du système, contrairement à mktime().
-static long long days_from_civil(int y, int m, int d)
-{
-    y -= m <= 2;
-    const int era = (y >= 0 ? y : y - 399) / 400;
-    const int yoe = y - era * 400;                                   // [0, 399]
-    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;  // [0, 365]
-    const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;           // [0, 146096]
-    return (long long)era * 146097 + doe - 719468;
-}
-
 bool cclk_parse(const char *r, time_t *out)
 {
     // "+CCLK: \"26/12/07,13:33:00+04\"" : heure locale du réseau, fuseau en quarts d'heure.
@@ -83,7 +72,7 @@ bool cclk_parse(const char *r, time_t *out)
         hh > 23 || mm > 59 || ss > 60 || tz < -48 || tz > 56) {
         return false;
     }
-    long long t = days_from_civil(2000 + yy, MM, dd) * 86400LL + hh * 3600LL + mm * 60LL + ss;
+    int64_t t = civil_to_unix(2000 + yy, MM, dd, hh, mm, ss);
     *out = (time_t)(t - tz * 15LL * 60);       // heure locale -> UTC
     return true;
 }

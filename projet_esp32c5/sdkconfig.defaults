@@ -16,6 +16,9 @@ CONFIG_LWIP_LCP_MAXECHOFAILS=3
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 
+# Réponses AT jusqu'à 256 octets (ligne GNSS +CGNSSINFO proche de 128 avec 4 constellations)
+CONFIG_ESP_MODEM_C_API_STR_MAX=256
+
 # Watchdog, core dump (format ELF sélectionné automatiquement), panic
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
