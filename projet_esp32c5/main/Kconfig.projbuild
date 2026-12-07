@@ -1,0 +1,5 @@
+menu "Application"
+    config APP_SELFTEST
+        bool "Tests unitaires au démarrage"
+        default n
+endmenu

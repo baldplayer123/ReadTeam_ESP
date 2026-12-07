@@ -273,20 +273,30 @@ Deux configurations construites dans deux dossiers séparés, à partir d'un soc
 **`sdkconfig.defaults` (commun)**
 
 ```
+# Socle commun debug + release (ESP-IDF 6.3, ESP32-C5-WROOM-1 N16R8)
 CONFIG_IDF_TARGET="esp32c5"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-# module N16R8 : 8 Mo de PSRAM
-CONFIG_SPIRAM=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Module N16R8 : 8 Mo de PSRAM (mode quad par défaut sur le C5)
+CONFIG_SPIRAM=y
+
+# Modem 4G (PPP) et BLE seul (NimBLE)
 CONFIG_LWIP_PPP_SUPPORT=y
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
+
+# Watchdog, core dump (format ELF sélectionné automatiquement), panic
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
-CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+
+# Options de compilation communes
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y
+CONFIG_COMPILER_WARN_WRITE_STRINGS=y
+CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
 ```
 
 Taille Flash et PSRAM fixées pour le module ESP32-C5-WROOM-1 N16R8 ; la partition `coredump` doit exister dans `partitions.csv`.
@@ -294,27 +304,49 @@ Taille Flash et PSRAM fixées pour le module ESP32-C5-WROOM-1 N16R8 ; la partiti
 **`sdkconfig.debug`**
 
 ```
-CONFIG_COMPILER_OPTIMIZATION_DEBUG=y            # -Og : pas à pas fiable, variables visibles
+# -Og : pas à pas fiable, variables visibles
+CONFIG_COMPILER_OPTIMIZATION_DEBUG=y
+# Protection de pile forte
+CONFIG_COMPILER_STACK_CHECK_MODE_STRONG=y
+# Chemins complets conservés dans __FILE__
+# CONFIG_COMPILER_HIDE_PATHS_MACROS is not set
+
+# Logs : INFO par défaut, DEBUG/VERBOSE activables à l'exécution par TAG
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
-CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE=y              # DEBUG/VERBOSE activables à l'exécution par TAG
-CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y       # débordement de pile détecté immédiatement
-CONFIG_HEAP_POISONING_COMPREHENSIVE=y           # débordements et usage après free
-CONFIG_HEAP_TRACING_STANDALONE=y                # recherche de fuites (F2)
+CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE=y
+
+# Débordement de pile détecté immédiatement
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+# Débordements et usage après free ; recherche de fuites (F2)
+CONFIG_HEAP_POISONING_COMPREHENSIVE=y
+CONFIG_HEAP_TRACING_STANDALONE=y
+# Temps CPU par tâche (F2)
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
-CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y       # temps CPU par tâche (F2)
-CONFIG_APP_SELFTEST=y                           # tests unitaires au démarrage (Kconfig du projet)
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+
+# Tests unitaires au démarrage (main/Kconfig.projbuild)
+CONFIG_APP_SELFTEST=y
 ```
 
 **`sdkconfig.release`**
 
 ```
+# -Os (passer en PERF si un scan est trop lent, après mesure)
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y
+CONFIG_COMPILER_HIDE_PATHS_MACROS=y
+
+# Logs : INFO max ; DEBUG/VERBOSE retirés du binaire
+# (LOG_MAXIMUM_LEVEL_INFO n'existe pas quand le niveau par défaut est INFO :
+#  on prend « Same as default »)
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
-CONFIG_LOG_MAXIMUM_LEVEL_INFO=y                 # DEBUG/VERBOSE retirés du binaire
+CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT=y
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
 CONFIG_HEAP_POISONING_LIGHT=y
-CONFIG_ESP_TASK_WDT_PANIC=y                     # blocage = panic + core dump + redémarrage
+# Blocage = panic + core dump + redémarrage
+CONFIG_ESP_TASK_WDT_PANIC=y
 ```
 
 **Commandes**
@@ -328,7 +360,7 @@ idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig \
        -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.release" build
 ```
 
-Points d'attention : le heap poisoning complet et l'optimisation `-Og` ralentissent le firmware et augmentent sa taille ; les durées et les mesures de RAM qui servent aux critères d'acceptation se relèvent en release. Après modification d'un fichier `sdkconfig.*`, supprimer le `sdkconfig` du dossier de build concerné.
+Points d'attention : le heap poisoning complet et l'optimisation `-Og` ralentissent le firmware et augmentent sa taille ; les durées et les mesures de RAM qui servent aux critères d'acceptation se relèvent en release. Après modification d'un fichier `sdkconfig.*`, supprimer le `sdkconfig` du dossier de build concerné. Pas de commentaire en fin de ligne dans ces fichiers (`CONFIG_X=y  # …`) : le commentaire se met sur sa propre ligne. Noms vérifiés dans ESP-IDF 6.3 : `LOG_MAXIMUM_LEVEL_INFO` n'est pas sélectionnable quand le niveau par défaut est INFO (on prend `LOG_MAXIMUM_EQUALS_DEFAULT`) ; `ESP_COREDUMP_DATA_FORMAT_ELF` est sélectionné automatiquement, on ne le règle pas.
 
 ## Options de compilation C
 
@@ -355,6 +387,11 @@ Vérifier chaque nom dans `idf.py menuconfig` (menu *Compiler options*) : un nom
 #   target_compile_options(${COMPONENT_LIB} PRIVATE ${APP_C_WARNINGS})
 set(APP_C_WARNINGS
     -Wall -Wextra -Werror          # base ; tout avertissement bloque le build
+    # ESP-IDF ajoute avant nous des -Wno-error=… ciblés, qui l'emportent sur -Werror :
+    # on les annule un par un, et on rétablit -Wsign-compare (désactivé par ESP-IDF).
+    -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable
+    -Werror=deprecated-declarations -Werror=extra
+    -Wsign-compare
     -Wshadow                       # variable locale qui en masque une autre
     -Wformat=2                     # formats printf non littéraux, %s sur NULL…
     -Wformat-truncation=2          # snprintf qui peut tronquer (CSV WiGLE, JSON)
@@ -375,6 +412,7 @@ endif()
 
 | Option | Pourquoi ici |
 | --- | --- |
+| `-Werror=unused-…`, `-Werror=extra`, `-Wsign-compare` | ESP-IDF passe `-Wno-error=unused-variable` (et autres) et `-Wno-sign-compare` avant nos options ; une option ciblée l'emporte sur `-Werror` général, il faut donc les rétablir une par une (constaté en F0-T3) |
 | `-Wformat-truncation=2` | Le firmware formate beaucoup avec `snprintf` (CSV, JSON, MAC) : une troncature silencieuse produit une ligne WiGLE invalide |
 | `-Wdouble-promotion` | L'ESP32-C5 n'a pas d'unité flottante : `float` et `double` sont émulés en logiciel, `double` coûte encore plus. Garder `double` pour lat / lon, `float` ailleurs, et caster en `(double)` explicitement dans les `printf` |
 | `-Wstack-usage`, `-fstack-usage` | Les piles des tâches sont fixes ; une fonction qui pose 2 Ko sur la pile se voit à la compilation, avant le crash |

@@ -1,0 +1,6 @@
+# Flash 16 Mo (ESP32-C5-WROOM-1 N16R8) ; l'espace libre permettra d'ajouter des partitions OTA
+# Name,   Type, SubType,  Offset, Size
+nvs,      data, nvs,      ,       0x6000
+phy_init, data, phy,      ,       0x1000
+factory,  app,  factory,  ,       3M
+coredump, data, coredump, ,       64K

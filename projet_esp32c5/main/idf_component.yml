@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=6.3"
+  espressif/esp_modem: "*"
+  espressif/mqtt: "*"      # retiré d'ESP-IDF en v6.0
+  espressif/cjson: "*"     # idem

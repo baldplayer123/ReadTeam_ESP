@@ -1,2 +1,5 @@
-idf_component_register(SRCS "projet_esp32c5.c"
-                    INCLUDE_DIRS ".")
+# main dépend implicitement de tous les composants du projet.
+idf_component_register(SRCS "app_main.c"
+                       INCLUDE_DIRS ".")
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/warnings.cmake)
+target_compile_options(${COMPONENT_LIB} PRIVATE ${APP_C_WARNINGS})
