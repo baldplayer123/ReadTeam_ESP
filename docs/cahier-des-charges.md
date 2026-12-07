@@ -687,9 +687,11 @@ void diag_print_stack(const char *name, TaskHandle_t t)   // t = NULL : tâche c
 void diag_print_tasks(void)
 {
     static char buf[1536];                      // statique : pas sur la pile appelante
-    vTaskListTasks(buf, sizeof buf);            // FreeRTOS 11 ; vTaskList() avant
+    // IDF 6.3 embarque FreeRTOS V10.5.1 : vTaskList() / vTaskGetRunTimeStats(), sans taille de tampon ;
+    // vérifier uxTaskGetNumberOfTasks() × ~40 o < sizeof buf avant l'appel.
+    vTaskList(buf);
     ESP_LOGI(TAG, "tâche / état / prio / pile min / n°\n%s", buf);
-    vTaskGetRunTimeStatistics(buf, sizeof buf);
+    vTaskGetRunTimeStats(buf);
     ESP_LOGI(TAG, "tâche / temps / %% CPU\n%s", buf);
 }
 #endif
@@ -751,7 +753,7 @@ heap_trace_dump();                               // allocations non libérées +
 | F2-T1 | Système | Démarrage, puis 10 sessions. | Une ligne RAM au boot et après chaque session ; valeurs cohérentes (plus gros bloc ≤ libre ≤ total). |
 | F2-T2 | Robustesse | Fuite volontaire : `malloc(1024)` sans `free` à chaque session, avec heap tracing. | Le minimum baisse d'environ 1 Ko par session ; `heap_trace_dump()` désigne la ligne fautive. |
 | F2-T3 | Analyse | Après 2 h, relever la pile minimale de chaque tâche applicative. | Marge ≥ 512 o ; sinon, augmenter la pile et consigner la nouvelle taille. |
-| F2-T4 | Robustesse | `malloc(2 * 1024 * 1024)` en debug. | Ligne `E diag: … allocation de 2097152 o impossible` ; pas de plantage si le retour NULL est traité. |
+| F2-T4 | Robustesse | `heap_caps_malloc(2 * 1024 * 1024, MALLOC_CAP_INTERNAL)` en debug (avec PSRAM, un `malloc()` de 2 Mo réussit en PSRAM). | Ligne `E diag: … allocation de 2097152 o impossible` ; pas de plantage si le retour NULL est traité. |
 | F2-T5 | Endurance | 2 h, intervalle 60 s. | Minimum de RAM interne stable (variation < 2 Ko sur la dernière heure). |
 
 ## F3 — Liaison modem : UART, esp\_modem, CMUX, PPP

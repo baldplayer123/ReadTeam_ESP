@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
+#include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_log.h"
 #include "nvs.h"
@@ -145,9 +146,61 @@ int diag_recent_errors(char (*out)[DIAG_ERR_LINE_LEN], int max)
 }
 
 // ---------------------------------------------------------------------------
-// F2 : mesure de la RAM (à venir)
+// F2 : mesure de la RAM
 // ---------------------------------------------------------------------------
+
+void diag_print_mem(const char *where)
+{
+    size_t f  = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t mn = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    ESP_LOGI(TAG, "[%s] RAM interne : libre %u o, min %u o, plus gros bloc %u o, frag %u %%",
+             where, (unsigned)f, (unsigned)mn, (unsigned)lb,
+             f ? (unsigned)(100 - lb * 100 / f) : 0U);
+#if CONFIG_SPIRAM
+    ESP_LOGI(TAG, "[%s] PSRAM : libre %u o, min %u o, plus gros bloc %u o", where,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+#endif
+    if (f < HEAP_ALERT_BYTES) {
+        ESP_LOGW(TAG, "[%s] RAM interne basse : %u o (seuil %u o)", where, (unsigned)f, (unsigned)HEAP_ALERT_BYTES);
+    }
+}
+
+void diag_print_stack(const char *name, TaskHandle_t t)
+{
+    // Sur ESP-IDF, StackType_t est un octet : la valeur est directement en octets.
+    ESP_LOGI(TAG, "pile %s : %u o jamais utilisés", name, (unsigned)uxTaskGetStackHighWaterMark(t));
+}
+
+void diag_print_tasks(void)
+{
+#if CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS
+    // FreeRTOS V10.5 : vTaskList() / vTaskGetRunTimeStats() n'ont pas de paramètre de taille ;
+    // environ 40 octets par tâche, on vérifie avant d'écrire.
+    static char buf[1536];
+    UBaseType_t n = uxTaskGetNumberOfTasks();
+    if (n * 48U >= sizeof buf) {
+        ESP_LOGW(TAG, "tableau des tâches : %u tâches, tampon trop petit", (unsigned)n);
+        return;
+    }
+    vTaskList(buf);
+    ESP_LOGI(TAG, "tâche / état / prio / pile min (o) / n°\n%s", buf);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    vTaskGetRunTimeStats(buf);
+    ESP_LOGI(TAG, "tâche / temps / %% CPU\n%s", buf);
+#endif
+#endif
+}
+
+// Peut être appelé depuis n'importe quel contexte : ESP_DRAM_LOGE seulement, rien de lourd.
+static void on_alloc_failed(size_t size, uint32_t caps, const char *fn)
+{
+    ESP_DRAM_LOGE("diag", "%s : allocation de %u o impossible (caps 0x%" PRIx32 ")", fn, (unsigned)size, caps);
+}
 
 void diag_init(void)
 {
+    ESP_ERROR_CHECK(heap_caps_register_failed_alloc_callback(on_alloc_failed));
 }

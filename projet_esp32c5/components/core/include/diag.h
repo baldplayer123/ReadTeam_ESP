@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
-#include "app_config.h"   // DIAG_ERR_LINES, DIAG_ERR_LINE_LEN
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "app_config.h"   // DIAG_ERR_LINES, DIAG_ERR_LINE_LEN, HEAP_ALERT_BYTES
 
 // --- F1 : identification du firmware et journal des erreurs récentes ---
 
@@ -18,4 +20,15 @@ void diag_log_capture_start(void);
 int diag_recent_errors(char (*out)[DIAG_ERR_LINE_LEN], int max);
 
 // --- F2 : mesure de la RAM ---
+
+// Enregistre le callback d'allocation échouée (F2-05). À appeler en tête d'app_main.
 void diag_init(void);
+
+// RAM interne : libre, minimum, plus gros bloc, fragmentation ; PSRAM libre ; W sous HEAP_ALERT_BYTES.
+void diag_print_mem(const char *where);
+
+// Octets de pile jamais utilisés par la tâche t (NULL : tâche courante).
+void diag_print_stack(const char *name, TaskHandle_t t);
+
+// Tableau des tâches et part de CPU (build debug ; sans effet sinon). Tampon statique : une seule tâche appelante.
+void diag_print_tasks(void);

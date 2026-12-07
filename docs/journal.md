@@ -51,3 +51,17 @@ Tas au démarrage (debug) : 297 Kio + 11 Kio de RAM interne, 15 Kio de RTCRAM, 8
 | F1-T4 | OK | `grep -rn "printf(" components/ main/` : aucun printf (hors hook vsnprintf de F1-05) |
 
 **Remarque environnement.** `nix-shell` définit `SOURCE_DATE_EPOCH=315532800` (1er janvier 1980), que GCC utilise pour `__DATE__` / `__TIME__` : date de build affichée « Jan 1 1980 ». Correction : `unset SOURCE_DATE_EPOCH` (à mettre dans le `shellHook`), puis supprimer `build-*/esp-idf/esp_app_format` pour forcer la recompilation.
+
+## F2 — Mesure et affichage de la RAM (2026-12-07)
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement dans nos composants |
+| F2-01 / F2-03 | OK | `[boot] RAM interne : libre 308231 o, min 275172 o, plus gros bloc 249844 o, frag 19 %` ; `PSRAM : libre 8386052 o, plus gros bloc 8257524 o` ; pas d'alerte (seuil 20480 o) |
+| F2-02 | OK (partiel) | `pile main : 2920 o jamais utilisés` (pile de 3584 o) ; `scan_task` / `cloud_task` en F10 / F11 |
+| F2-04 | OK | Tableau des tâches (main, IDLE, esp_timer) et temps CPU affichés |
+| F2-T4 / F2-05 | OK | `E diag: heap_caps_malloc : allocation de 2097152 o impossible (caps 0x800)` puis `selftest F2-T4 OK` |
+| F2-T2 / F2-06 | OK | Heap trace : `1024 bytes (@ 0x4085d0f4, Internal)` non libérés, `selftest F2-T2 OK` |
+| F2-T1, F2-T3, F2-T5 | reporté | Nécessitent les sessions (F10) et une endurance de 2 h |
+
+**À revoir plus tard.** Au démarrage, `esp_timer` apparaît à 88 % du temps CPU : mesure prise sur 3 s de démarrage seulement, à relire quand le système tourne depuis plusieurs minutes (F10 / F14).
