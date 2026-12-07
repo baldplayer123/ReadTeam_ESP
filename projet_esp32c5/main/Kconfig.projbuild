@@ -34,6 +34,21 @@ menu "Application"
             GPS_WAIT_S) et publie un bilan toutes les 60 s : lectures, fix,
             délais dépassés, IP conservée ou non.
 
+    config APP_F8_SCAN_LOOP
+        bool "Test F8-T1/T3/T4 : scans Wi-Fi consécutifs"
+        default n
+        help
+            Après le démarrage, une tâche enchaîne APP_F8_SCAN_COUNT scans Wi-Fi
+            (WIFI_SCAN_PASSES passes chacun, dernière passe passive toutes les
+            WIFI_PASSIVE_EVERY sessions). Le premier scan est affiché en entier
+            (comparaison avec un téléphone, F8-T1) ; ensuite une ligne par scan,
+            et le minimum de RAM interne au début et à la fin (F8-T4).
+
+    config APP_F8_SCAN_COUNT
+        int "Nombre de scans du test F8"
+        depends on APP_F8_SCAN_LOOP
+        default 50
+
     config APP_F5_AT_STRESS
         bool "Test F5-T1/T2/T3 : deux tâches envoient AT+CSQ / AT+CEREG? en boucle"
         default n

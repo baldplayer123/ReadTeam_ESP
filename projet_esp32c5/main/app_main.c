@@ -18,6 +18,8 @@
 #include "diag.h"
 #include "cellular.h"
 #include "gps.h"
+#include "scanners.h"
+#include "esp_wifi_types.h"   // WIFI_AUTH_* / WIFI_CIPHER_TYPE_* (selftest F8)
 
 static const char *TAG = "main";
 
@@ -177,6 +179,165 @@ static void selftest_f7(void)
         ESP_LOGE(TAG, "selftest F7-T1 ÉCHEC (cahier %d, S/W %d, sans fix %d, ERROR %d, illisible %d, (0,0) %d, "
                       "CGNSS déc %d, CGNSS NMEA %d, CGNSS vide %d, A7670E %d)", a, b, c, d, e, f, g, h, i, j);
     }
+}
+#endif
+
+#if CONFIG_APP_SELFTEST
+// F8 : fusion par BSSID (meilleur RSSI) et remplacement du plus faible quand le tableau est plein.
+static wifi_obs_t obs(uint8_t id, int8_t rssi)
+{
+    wifi_obs_t o = {.bssid = {0x02, 0, 0, 0, 0, id}, .rssi = rssi};
+    return o;
+}
+
+static void selftest_f8(void)
+{
+    wifi_obs_t t[2];
+    int n = 0;
+    uint16_t ign = 0;
+    wifi_obs_t a = obs(1, -70), b = obs(2, -60), a2 = obs(1, -50), c = obs(3, -80), d = obs(4, -55);
+    wifi_obs_merge(t, 2, &n, &a, &ign);
+    wifi_obs_merge(t, 2, &n, &b, &ign);
+    wifi_obs_merge(t, 2, &n, &a2, &ign);         // même BSSID : RSSI -70 -> -50, pas de doublon
+    bool dedup = n == 2 && ign == 0 && t[0].rssi == -50;
+    wifi_obs_merge(t, 2, &n, &c, &ign);          // plein, plus faible que tous : ignoré
+    bool weak = n == 2 && ign == 1 && t[0].bssid[5] == 1 && t[1].bssid[5] == 2;
+    wifi_obs_merge(t, 2, &n, &d, &ign);          // plein, -55 > -60 : remplace B
+    bool repl = n == 2 && ign == 2 && t[1].bssid[5] == 4 && t[1].rssi == -55;
+    // Capacités au format WiGLE / Android.
+    static const struct {
+        uint8_t auth, pairwise, flags;
+        const char *expect;
+    } caps[] = {
+        {WIFI_AUTH_WPA2_PSK, WIFI_CIPHER_TYPE_CCMP, OBS_WPS, "[WPA2-PSK-CCMP][WPS][ESS]"},
+        {WIFI_AUTH_WPA_WPA2_PSK, WIFI_CIPHER_TYPE_TKIP_CCMP, 0, "[WPA-PSK-CCMP+TKIP][WPA2-PSK-CCMP+TKIP][ESS]"},
+        {WIFI_AUTH_WPA2_WPA3_PSK, WIFI_CIPHER_TYPE_CCMP, 0, "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]"},
+        {WIFI_AUTH_WPA3_PSK, WIFI_CIPHER_TYPE_CCMP, 0, "[WPA3-SAE-CCMP][ESS]"},
+        {WIFI_AUTH_ENTERPRISE, WIFI_CIPHER_TYPE_CCMP, 0, "[WPA2-EAP-CCMP][ESS]"},
+        {WIFI_AUTH_WEP, WIFI_CIPHER_TYPE_WEP40, 0, "[WEP][ESS]"},
+        {WIFI_AUTH_OPEN, WIFI_CIPHER_TYPE_NONE, 0, "[ESS]"},
+    };
+    // Unicast non lu (NONE) mais groupe CCMP : forme relevée sur des box SFR WPA2/WPA3.
+    wifi_obs_t sfr = {.auth = WIFI_AUTH_WPA2_WPA3_PSK, .pairwise = WIFI_CIPHER_TYPE_NONE,
+                      .group = WIFI_CIPHER_TYPE_CCMP};
+    char sfr_cs[64];
+    wifi_caps_str(&sfr, sfr_cs, sizeof sfr_cs);
+    bool sfr_ok = strcmp(sfr_cs, "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]") == 0;
+    if (!sfr_ok) {
+        ESP_LOGE(TAG, "selftest F8 capacités (unicast absent) : \"%s\"", sfr_cs);
+    }
+    bool caps_ok = true;
+    for (size_t k = 0; k < sizeof caps / sizeof caps[0]; k++) {
+        wifi_obs_t o = {.auth = caps[k].auth, .pairwise = caps[k].pairwise, .flags = caps[k].flags};
+        char cs[64];                                 // pas « b » : masquerait l'observation b (-Wshadow)
+        wifi_caps_str(&o, cs, sizeof cs);
+        if (strcmp(cs, caps[k].expect) != 0) {
+            ESP_LOGE(TAG, "selftest F8 capacités : \"%s\", attendu \"%s\"", cs, caps[k].expect);
+            caps_ok = false;
+        }
+    }
+    char small[12];                                  // tampon trop petit : tronqué, jamais débordé
+    wifi_obs_t big = {.auth = WIFI_AUTH_WPA2_WPA3_PSK, .pairwise = WIFI_CIPHER_TYPE_CCMP, .flags = OBS_WPS};
+    wifi_caps_str(&big, small, sizeof small);
+    caps_ok = caps_ok && sfr_ok && strlen(small) < sizeof small;
+    if (dedup && weak && repl && caps_ok) {
+        ESP_LOGI(TAG, "selftest F8 OK : fusion par BSSID, plus faible ignoré, plus faible remplacé, capacités WiGLE");
+    } else {
+        ESP_LOGE(TAG, "selftest F8 ÉCHEC (fusion %d, ignoré %d, remplacé %d, capacités %d)", dedup, weak, repl, caps_ok);
+    }
+}
+#endif
+
+#if CONFIG_APP_F8_SCAN_LOOP
+static int cmp_rssi_desc(const void *a, const void *b)
+{
+    return ((const wifi_obs_t *)b)->rssi - ((const wifi_obs_t *)a)->rssi;
+}
+
+// SSID affichable : octets de contrôle remplacés par '?'.
+static void printable_ssid(const char *in, char *out, size_t len)
+{
+    size_t i = 0;
+    for (; in[i] != '\0' && i + 1 < len; i++) {
+        unsigned char ch = (unsigned char)in[i];
+        out[i] = (ch < 0x20 || ch == 0x7f) ? '?' : (char)ch;
+    }
+    out[i] = '\0';
+}
+
+static void print_obs_table(wifi_obs_t *t, int n)
+{
+    static const char *const BW[] = {"?", "20", "40", "80", "160", "80+80"};
+    qsort(t, (size_t)n, sizeof *t, cmp_rssi_desc);
+    ESP_LOGI(TAG, "F8-T1 : %d réseaux (BSSID / dBm / voie / MHz / capacités WiGLE / chiffr. groupe / PHY / pays / SSID)", n);
+    for (int i = 0; i < n; i++) {
+        const wifi_obs_t *o = &t[i];
+        char ssid[33], caps[64];
+        printable_ssid(o->ssid, ssid, sizeof ssid);
+        wifi_caps_str(o, caps, sizeof caps);
+        const char *grp = wifi_cipher_str(o->group);
+        ESP_LOGI(TAG, "%02x:%02x:%02x:%02x:%02x:%02x %4d %3u %-5s %-42s %-9s %s%s%s%s%s%s %-2s %s",
+                 o->bssid[0], o->bssid[1], o->bssid[2], o->bssid[3], o->bssid[4], o->bssid[5], o->rssi,
+                 o->channel, BW[o->bw < 6 ? o->bw : 0], caps, grp[0] != '\0' ? grp : "-",
+                 (o->phy & PHY_B) ? "b" : "", (o->phy & PHY_G) ? "g" : "", (o->phy & PHY_N) ? "n" : "",
+                 (o->phy & PHY_A) ? "a" : "", (o->phy & PHY_AC) ? "ac" : "", (o->phy & PHY_AX) ? "ax" : "",
+                 o->country, (o->flags & OBS_HIDDEN) ? "<caché>" : ssid);
+    }
+}
+
+static void wifi_loop_task(void *arg)
+{
+    (void)arg;
+    wifi_obs_t *t = heap_caps_calloc(WIFI_MAX, sizeof *t, MALLOC_CAP_SPIRAM);
+    if (t == NULL) {
+        t = calloc(WIFI_MAX, sizeof *t);
+    }
+    if (t == NULL) {
+        ESP_LOGE(TAG, "F8 : pas de mémoire pour %d observations", WIFI_MAX);
+        vTaskDelete(NULL);
+        return;
+    }
+    size_t min_start = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    int errors = 0, max_n = 0;
+    uint32_t max_ms = 0;
+    for (int k = 1; k <= CONFIG_APP_F8_SCAN_COUNT; k++) {
+        uint16_t ign = 0;
+        bool passive = (k % WIFI_PASSIVE_EVERY) == 0;
+        int64_t t0 = esp_timer_get_time();
+        int n = wifi_scan_run(t, WIFI_MAX, t0, passive, &ign);
+        uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        if (n < 0) {
+            errors++;
+            continue;
+        }
+        int n5 = 0;
+        for (int i = 0; i < n; i++) {
+            n5 += t[i].channel > 14;
+        }
+        ESP_LOGI(TAG, "F8 scan %d/%d%s : %d réseaux (2,4 GHz %d, 5 GHz %d), ignorés %u, %" PRIu32 " ms",
+                 k, CONFIG_APP_F8_SCAN_COUNT, passive ? " (passe passive)" : "", n, n - n5, n5, ign, ms);
+        if (k == 1) {
+            print_obs_table(t, n);
+        }
+        if (n > max_n) {
+            max_n = n;
+        }
+        if (!passive && ms > max_ms) {
+            max_ms = ms;
+        }
+        if (k % 10 == 0) {
+            diag_print_mem("scan Wi-Fi");
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    size_t min_end = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    ESP_LOGI(TAG, "F8-T4 terminé : %d scans, %d erreur(s), max %d réseaux, scan actif le plus long %" PRIu32
+                  " ms, minimum RAM interne %u -> %u o (%d o)",
+             CONFIG_APP_F8_SCAN_COUNT, errors, max_n, max_ms, (unsigned)min_start, (unsigned)min_end,
+             (int)min_end - (int)min_start);
+    diag_print_stack("wifi_loop", NULL);
+    free(t);
+    vTaskDelete(NULL);
 }
 #endif
 
@@ -358,6 +519,7 @@ void app_main(void)
     selftest_f5();
     selftest_f6();
     selftest_f7();
+    selftest_f8();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif
@@ -405,6 +567,16 @@ void app_main(void)
 #if CONFIG_APP_F7_GPS_LOOP
     xTaskCreate(gps_loop_task, "gps_loop", 4096, NULL, 2, NULL);
 #endif
+
+    diag_print_mem("avant Wi-Fi");                  // F8 étape 1 : coût du pilote Wi-Fi
+    if (wifi_scan_init() == ESP_OK) {
+        diag_print_mem("après Wi-Fi");
+#if CONFIG_APP_F8_SCAN_LOOP
+        xTaskCreate(wifi_loop_task, "wifi_loop", 4096, NULL, 2, NULL);
+#endif
+    } else {
+        ESP_LOGE(TAG, "Wi-Fi indisponible : pas de scan");
+    }
 
     diag_print_mem("boot");                         // F2-01
     diag_print_stack("main", NULL);                 // F2-02 (scan_task / cloud_task à partir de F10 / F11)

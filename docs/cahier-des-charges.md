@@ -332,8 +332,27 @@ CONFIG_SPIRAM=y
 
 # Modem 4G (PPP) et BLE seul (NimBLE)
 CONFIG_LWIP_PPP_SUPPORT=y
+# Écho LCP : détecte une liaison PPP morte (modem éteint, couverture perdue) en ~30 s (F4)
+CONFIG_LWIP_ENABLE_LCP_ECHO=y
+CONFIG_LWIP_LCP_ECHOINTERVAL=10
+CONFIG_LWIP_LCP_MAXECHOFAILS=3
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
+
+# Réponses AT jusqu'à 256 octets (ligne GNSS +CGNSSINFO proche de 128 avec 4 constellations)
+CONFIG_ESP_MODEM_C_API_STR_MAX=256
+
+# Wi-Fi en scan seul (F8), jamais connecté : pas d'optimisation de débit, tampons réduits,
+# tampons Wi-Fi / lwIP en PSRAM (trames de scan et TLS déjà chiffré : rien de sensible).
+# Mesure : sans ces réglages, le pilote coûtait ~120 Ko de RAM interne.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 
 # Watchdog, core dump (format ELF sélectionné automatiquement), panic
 CONFIG_ESP_TASK_WDT_EN=y
@@ -1558,6 +1577,8 @@ static void on_pkt(void *buf, wifi_promiscuous_pkt_type_t type)     // tâche Wi
 // boucle : esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE) puis 150 ms, sur la liste des voies ; enfin set_promiscuous(false)
 ```
 
+**Capacités.** `wifi_caps_str()` construit dès F8 la chaîne au format Android lue par WiGLE (`[WPA2-PSK-CCMP][WPS][ESS]`) : méthode d'authentification (PSK, SAE, EAP, OWE) et chiffrement unicast ; `wifi_cipher_str()` donne aussi le chiffrement de groupe (souvent TKIP conservé pour la compatibilité). F12 la réutilise.
+
 `sniff_note_*()` copient dans une petite table (BSSID → SSID révélé, jusqu'à 3 RCOI en hexadécimal) fusionnée ensuite avec la session ; l'élément 111 contient un octet de nombre, un octet de longueurs (4 bits par OI), puis les OI. Coût : environ 6 s pour 40 voies, et la table en RAM.
 
 **Étapes de dev**
@@ -2226,41 +2247,7 @@ int wigle_freq_mhz(uint8_t ch)
     return ch < 14 ? 2407 + 5 * ch : 5000 + 5 * ch;
 }
 
-static const char *cipher_str(uint8_t c)
-{
-    switch (c) {
-    case WIFI_CIPHER_TYPE_TKIP:      return "TKIP";
-    case WIFI_CIPHER_TYPE_TKIP_CCMP: return "CCMP+TKIP";
-    case WIFI_CIPHER_TYPE_GCMP:      return "GCMP";
-    case WIFI_CIPHER_TYPE_GCMP256:   return "GCMP-256";
-    default:                         return "CCMP";
-    }
-}
-
-// Capacités au format Android, celui que lit WiGLE : [WPA2-PSK-CCMP][WPS][ESS]
-void wigle_auth_str(const wifi_obs_t *o, char *b, size_t n)
-{
-    const char *c = cipher_str(o->pairwise);
-    int k;
-    switch (o->auth) {
-    case WIFI_AUTH_OPEN:                 k = 0; b[0] = '\0'; break;
-    case WIFI_AUTH_WEP:                  k = snprintf(b, n, "[WEP]"); break;
-    case WIFI_AUTH_WPA_PSK:              k = snprintf(b, n, "[WPA-PSK-%s]", c); break;
-    case WIFI_AUTH_WPA2_PSK:             k = snprintf(b, n, "[WPA2-PSK-%s]", c); break;
-    case WIFI_AUTH_WPA_WPA2_PSK:         k = snprintf(b, n, "[WPA-PSK-%s][WPA2-PSK-%s]", c, c); break;
-    case WIFI_AUTH_WPA3_PSK:             k = snprintf(b, n, "[WPA3-SAE-%s]", c); break;
-    case WIFI_AUTH_WPA2_WPA3_PSK:        k = snprintf(b, n, "[WPA2-PSK-%s][WPA3-SAE-%s]", c, c); break;
-    case WIFI_AUTH_WPA2_ENTERPRISE:      k = snprintf(b, n, "[WPA2-EAP-%s]", c); break;
-    case WIFI_AUTH_WPA3_ENTERPRISE:
-    case WIFI_AUTH_WPA2_WPA3_ENTERPRISE:
-    case WIFI_AUTH_WPA3_ENT_192:         k = snprintf(b, n, "[WPA3-EAP-%s]", c); break;
-    case WIFI_AUTH_OWE:                  k = snprintf(b, n, "[OWE]"); break;
-    case WIFI_AUTH_WAPI_PSK:             k = snprintf(b, n, "[WAPI-PSK]"); break;
-    default:                             k = snprintf(b, n, "[UNKNOWN]"); break;
-    }
-    if (k < 0 || (size_t)k >= n) k = (int)n - 1;
-    snprintf(b + k, n - (size_t)k, "%s[ESS]", (o->flags & OBS_WPS) ? "[WPS]" : "");
-}
+// Capacités : wifi_caps_str() du composant scanners (F8), format Android [WPA2-PSK-CCMP][WPS][ESS].
 
 // Champ CSV : guillemets si virgule ou guillemet ; caractères de contrôle remplacés par '?'
 void wigle_csv_str(char *b, size_t n, const char *s)
@@ -2310,7 +2297,7 @@ int wigle_wifi_row(char *b, size_t n, const scan_session_t *s, const wifi_obs_t 
     if (f < 0 || !row_time(s, f, o->t_off_s, ts)) return -1;
     const gps_position_t *p = &s->fix[f];
     wigle_csv_str(ssid, sizeof ssid, o->ssid);
-    wigle_auth_str(o, auth, sizeof auth);
+    wifi_caps_str(o, auth, sizeof auth);
     int k = snprintf(b, n, "%02x:%02x:%02x:%02x:%02x:%02x,%s,%s,%s,%u,%d,%d,%.7f,%.7f,%ld,%.1f,,,WIFI\n",
                      o->bssid[0], o->bssid[1], o->bssid[2], o->bssid[3], o->bssid[4], o->bssid[5],
                      ssid, auth, ts, o->channel, wigle_freq_mhz(o->channel), o->rssi,
@@ -2577,7 +2564,7 @@ client.loop_forever()
 | ID | Type | Procédure | Critère d'acceptation |
 | --- | --- | --- | --- |
 | F12-T1 | Unitaire | Sur PC : session à deux positions (t = 0 s et 20 s), Wi-Fi « Café, "libre" » vu à 17 s sur la voie 149, WPA2-PSK CCMP. | Ligne identique à l'exemple (guillemets doublés, 5745 MHz, heure 12:33:17, position de t = 20 s). |
-| F12-T2 | Unitaire | `wigle_freq_mhz()` pour les voies 1, 13, 14, 36, 165 ; `wigle_auth_str()` pour chaque mode. | 2412, 2472, 2484, 5180, 5825 ; capacités conformes au tableau du code. |
+| F12-T2 | Unitaire | `wigle_freq_mhz()` pour les voies 1, 13, 14, 36, 165 ; `wifi_caps_str()` (F8) pour chaque mode. | 2412, 2472, 2484, 5180, 5825 ; capacités conformes au tableau du code. |
 | F12-T3 | Unitaire | Session pleine (64 Wi-Fi + 128 BLE) avec un tampon de 4 096 o, puis sans aucune position. | 1) 6 messages, chacun ≤ 4 096 o et commençant par les deux en-têtes, 192 lignes au total. 2) 0 message, 192 `nofix`. |
 | F12-T4 | Système | `wardrive.csv` d'une sortie de 30 min téléversé sur un compte WiGLE de test. | Fichier traité sans erreur ; réseaux et appareils BLE visibles sur la carte à l'endroit du parcours. |
 | F12-T5 | Système | Intervalle 60 s, antenne retirée 5 min puis remise. | Toutes les sessions reçues dans l'ordre ; pour chacune, lignes reçues = `rows` du résumé. |

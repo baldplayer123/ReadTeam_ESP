@@ -19,6 +19,18 @@ CONFIG_BT_NIMBLE_ENABLED=y
 # Réponses AT jusqu'à 256 octets (ligne GNSS +CGNSSINFO proche de 128 avec 4 constellations)
 CONFIG_ESP_MODEM_C_API_STR_MAX=256
 
+# Wi-Fi en scan seul (F8), jamais connecté : pas d'optimisation de débit, tampons réduits,
+# tampons Wi-Fi / lwIP en PSRAM (trames de scan et TLS déjà chiffré : rien de sensible).
+# Mesure : sans ces réglages, le pilote coûtait ~120 Ko de RAM interne.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+
 # Watchdog, core dump (format ELF sélectionné automatiquement), panic
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=30

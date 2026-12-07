@@ -128,3 +128,21 @@ Sonde des commandes (firmware modem `A011B05A7670M7_F`) : `AT+CGNSSPWR?` → `+C
 | F7-T3 | partiel | Lectures chaque seconde pendant ~30 s avec PPP actif : aucune perte d'IP ; à refaire 10 min avec MQTT (F11) |
 
 Pile de `gps_loop` (4 096 o) : 2 572 o jamais utilisés (avec `%f` dans les logs).
+
+## F8 — Scan Wi-Fi (2026-12-07)
+
+Aucun SSID ni BSSID relevé ici : ce sont des réseaux de particuliers.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement |
+| Selftest F8 | OK | Fusion par BSSID, plus faible ignoré, plus faible remplacé ; capacités WiGLE (7 modes, tampon trop petit, unicast absent) |
+| F8-01 / F8-03 | OK | 38 à 51 réseaux par scan (≈ 2/3 en 2,4 GHz, 1/3 en 5 GHz, voies DFS 52–116 incluses) ; réseaux cachés marqués ; largeur 20 à 160 MHz, PHY b/g/n/a/ac/ax, WPS, pays |
+| Capacités | corrigé | Format WiGLE `[WPA2-PSK-CCMP][WPS][ESS]` + chiffrement de groupe ; vu : WPA seul en TKIP, WPA/WPA2 CCMP+TKIP, WPA3-SAE, WPA2/WPA3. Box WPA2/WPA3 dont le pilote ne lit pas l'unicast (`NONE`) : repli sur le chiffrement de groupe |
+| F8-T2 | mesuré | 2e passe active : 0 à 10 réseaux en plus (≈ 5 en moyenne, +12 %) pour 5,2 s ; passe passive : 5 à 9 en plus pour 8,5 s. `WIFI_SCAN_PASSES` = 2 gardé ; à arbitrer dans le budget de F10 |
+| F8-T3 | OK | Passe active 5,1–5,3 s (< 8 s) ; passe passive 8,5 s ; scan de session (2 passes) ≈ 10,4 s, 13,7 s avec la passe passive |
+| F8-T4 | en cours | 18 scans sans erreur (1er essai), puis 10 ; bilan final à relever |
+| F8-T1 | à faire | Comparaison avec un analyseur Wi-Fi de téléphone |
+| F8-04 / F8-T7 | OK | Stockage RAM, aucun `esp_wifi_connect()` |
+
+**RAM interne (minimum).** 232 104 o avant le Wi-Fi → 113 840 o avec les réglages par défaut (≈ 120 Ko). Réglages ajoutés (`sdkconfig.defaults`) : pas d'optimisation IRAM ni d'AMPDU, 4 tampons RX statiques, sans WPA-Enterprise, tampons Wi-Fi/lwIP en PSRAM (73 Ko déplacés) → **131 804 o**. Reste ≈ 100 Ko : ≈ 55 Ko fixes à la compilation (le début du tas passe de 0x40815530 à 0x40823120 : code IRAM imposé par le pilote et la radio) et ≈ 45 Ko à l'initialisation. Budget à revoir avec BLE (F9) et TLS (F11).
