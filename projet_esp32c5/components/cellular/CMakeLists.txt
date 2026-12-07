@@ -1,4 +1,4 @@
-idf_component_register(SRCS "modem.c" "recovery.c"
+idf_component_register(SRCS "modem.c" "recovery.c" "at.c"
                        INCLUDE_DIRS "include"
                        REQUIRES core
                        PRIV_REQUIRES esp_modem esp_netif esp_event nvs_flash esp_driver_gpio esp_timer)

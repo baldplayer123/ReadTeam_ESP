@@ -107,7 +107,9 @@ void cellular_supervise(void)
 
     s_fail++;
     ESP_LOGW(TAG, "pas d'IP depuis %lld s, essai %d", (long long)((now - s_lost_us) / 1000000), s_fail);
+    cellular_exclusive_begin();                     // F5-03 : cellular_at() échoue tout de suite pendant l'essai
     try_recover(dce);
+    cellular_exclusive_end();
 
     // Délai croissant : 10, 20, 40, 80, 160, puis plafonné à RECOVERY_BACKOFF_MAX_S (F4-03).
     int shift = s_fail < 6 ? s_fail - 1 : 5;

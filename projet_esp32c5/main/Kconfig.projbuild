@@ -17,4 +17,17 @@ menu "Application"
             Uniquement pour le test F1-T2 : après un démarrage POWERON, la carte
             appelle esp_restart() ; après un reset SW, elle appelle abort().
             Le reset suivant (PANIC) laisse le firmware démarrer normalement.
+
+    config APP_F5_AT_STRESS
+        bool "Test F5-T1/T2/T3 : deux tâches envoient AT+CSQ / AT+CEREG? en boucle"
+        default n
+        help
+            Après l'obtention de l'IP, deux tâches de test se disputent le canal AT
+            pendant APP_F5_AT_STRESS_S secondes et vérifient que chaque réponse
+            correspond à sa commande. À la fin, AT+COPS=? avec 1 s de délai (F5-T2).
+
+    config APP_F5_AT_STRESS_S
+        int "Durée du test F5-T1 (s)"
+        depends on APP_F5_AT_STRESS
+        default 300
 endmenu

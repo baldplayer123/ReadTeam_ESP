@@ -34,6 +34,8 @@
 #define MODEM_REG_TIMEOUT_S  60         // attente de l'enregistrement réseau (AT+CEREG?)
 #define MODEM_IP_TIMEOUT_MS  90000      // F3-01 : IP en moins de 90 s
 
+#define CELLULAR_CSQ_TIMEOUT_MS  2000   // F5 : AT+CSQ (mutex + réponse)
+
 // --- récupération de la liaison (F4) ---
 #define RECOVERY_FIRST_DELAY_S   30     // perte d'IP tolérée avant le premier essai
 #define RECOVERY_BACKOFF_MIN_S   10     // délai entre essais : 10, 20, 40… (F4-03)

@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
+#include "sdkconfig.h"
 #include "esp_err.h"
 
 // Liaison modem 4G : UART, esp_modem, CMUX, PPP (F3 à F6).
@@ -23,3 +25,21 @@ void cellular_supervise(void);
 
 // Compteurs F4-06 : relances PPP et redémarrages matériels du modem depuis le démarrage.
 void cellular_get_stats(uint32_t *reconnects, uint32_t *hw_resets);
+
+// --- F5 : commandes AT partagées ---
+
+// Taille minimale du tampon de réponse (esp_modem y copie jusqu'à cette taille).
+#define CELLULAR_AT_BUF_LEN  CONFIG_ESP_MODEM_C_API_STR_MAX
+
+// Envoie une commande AT (sans "\r") ; une seule à la fois pour tout le firmware.
+// resp reçoit la dernière ligne utile de la réponse (ex. "+CSQ: 19,99"), sans le "OK".
+// Retour : ESP_OK, ESP_FAIL (ERROR), ESP_ERR_TIMEOUT, ESP_ERR_INVALID_STATE (modem absent ou en
+// récupération : immédiat), ESP_ERR_INVALID_SIZE (len < CELLULAR_AT_BUF_LEN).
+// Jamais depuis une ISR ou un handler d'événement.
+esp_err_t cellular_at(const char *cmd, char *resp, size_t len, uint32_t timeout_ms);
+
+// CSQ (0..31, 99 inconnu) -> dBm (-113..-51, 0 si inconnu). Fonction pure.
+int csq_to_dbm(int csq);
+
+// Puissance reçue en dBm ; ESP_ERR_NOT_FOUND si inconnue (CSQ 99).
+esp_err_t cellular_get_signal_dbm(int *dbm);

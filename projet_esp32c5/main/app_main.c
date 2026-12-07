@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #if CONFIG_HEAP_TRACING_STANDALONE
 #include "esp_heap_trace.h"
 #endif
@@ -103,6 +104,105 @@ static void selftest_f2_leak(void)
 #endif
 #endif // CONFIG_APP_SELFTEST
 
+#if CONFIG_APP_SELFTEST
+// F5-T4 : conversion CSQ -> dBm.
+static void selftest_f5(void)
+{
+    static const int in[]  = {0, 15, 31, 99};
+    static const int out[] = {-113, -83, -51, 0};
+    bool ok = true;
+    for (size_t i = 0; i < sizeof in / sizeof in[0]; i++) {
+        if (csq_to_dbm(in[i]) != out[i]) {
+            ESP_LOGE(TAG, "selftest F5-T4 : csq_to_dbm(%d) = %d, attendu %d", in[i], csq_to_dbm(in[i]), out[i]);
+            ok = false;
+        }
+    }
+    if (ok) {
+        ESP_LOGI(TAG, "selftest F5-T4 OK : csq_to_dbm 0/15/31/99 -> -113/-83/-51/0");
+    }
+}
+#endif
+
+#if CONFIG_APP_F5_AT_STRESS
+// F5-T1 : chaque réponse doit correspondre à sa commande ; F5-T3 : pendant une récupération,
+// cellular_at() doit rendre ESP_ERR_INVALID_STATE immédiatement.
+typedef struct {
+    const char *cmd;
+    const char *prefix;
+} at_stress_t;
+
+static void at_stress_task(void *arg)
+{
+    const at_stress_t *t = arg;
+    char resp[CELLULAR_AT_BUF_LEN];
+    uint32_t ok = 0, mismatch = 0, timeout = 0, invalid = 0, fail = 0, inv_max_ms = 0;
+    int64_t end = esp_timer_get_time() + (int64_t)CONFIG_APP_F5_AT_STRESS_S * 1000000;
+    int64_t next_report = esp_timer_get_time() + 30 * 1000000LL;
+
+    while (esp_timer_get_time() < end) {
+        int64_t t0 = esp_timer_get_time();
+        esp_err_t err = cellular_at(t->cmd, resp, sizeof resp, 1000);
+        uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        if (err == ESP_OK) {
+            if (strstr(resp, t->prefix) != NULL) {
+                ok++;
+            } else {
+                mismatch++;
+                ESP_LOGE(TAG, "F5-T1 %s : réponse croisée \"%s\"", t->cmd, resp);
+            }
+        } else if (err == ESP_ERR_TIMEOUT) {
+            timeout++;
+        } else if (err == ESP_ERR_INVALID_STATE) {
+            invalid++;
+            if (ms > inv_max_ms) {
+                inv_max_ms = ms;
+            }
+        } else {
+            fail++;
+        }
+        if (esp_timer_get_time() >= next_report) {
+            ESP_LOGI(TAG, "F5-T1 %-9s ok %" PRIu32 ", croisées %" PRIu32 ", délai %" PRIu32 ", ERROR %" PRIu32
+                          ", récupération %" PRIu32 " (max %" PRIu32 " ms), IP %s",
+                     t->cmd, ok, mismatch, timeout, fail, invalid, inv_max_ms, cellular_is_connected() ? "oui" : "non");
+            next_report += 30 * 1000000LL;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ESP_LOGI(TAG, "F5-T1 %s terminé : ok %" PRIu32 ", croisées %" PRIu32 " -> %s",
+             t->cmd, ok, mismatch, (mismatch == 0 && ok > 0) ? "OK" : "ÉCHEC");
+    diag_print_stack(t->cmd, NULL);
+    vTaskDelete(NULL);
+}
+
+// F5-T2 : une commande longue avec un délai court expire ; on mesure quand le canal redevient utilisable.
+static void at_stress_f5t2(void)
+{
+    char resp[CELLULAR_AT_BUF_LEN];
+    esp_err_t err = cellular_at("AT+COPS=?", resp, sizeof resp, 1000);
+    ESP_LOGI(TAG, "F5-T2 AT+COPS=? (1 s) -> %s", esp_err_to_name(err));
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < 180; i++) {
+        err = cellular_at("AT+CSQ", resp, sizeof resp, 1000);
+        if (err == ESP_OK && strstr(resp, "+CSQ:") != NULL) {
+            ESP_LOGI(TAG, "F5-T2 : AT+CSQ de nouveau OK après %lld ms (\"%s\")",
+                     (long long)((esp_timer_get_time() - t0) / 1000), resp);
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    ESP_LOGE(TAG, "F5-T2 : canal AT toujours inutilisable après 3 min");
+}
+
+static void at_stress_start(void)
+{
+    static at_stress_t a = {"AT+CSQ", "+CSQ:"};       // non const : passé en void * (-Wcast-qual)
+    static at_stress_t b = {"AT+CEREG?", "+CEREG:"};
+    ESP_LOGW(TAG, "test F5-T1 : 2 tâches AT pendant %d s", CONFIG_APP_F5_AT_STRESS_S);
+    xTaskCreate(at_stress_task, "at_csq", 3072, &a, 2, NULL);
+    xTaskCreate(at_stress_task, "at_cereg", 3072, &b, 2, NULL);
+}
+#endif
+
 #if CONFIG_APP_F1_RESET_TEST
 // F1-T2 : POWERON -> esp_restart() (reset SW) -> abort() (reset PANIC) -> démarrage normal.
 static void f1_reset_test(void)
@@ -132,6 +232,7 @@ void app_main(void)
 #if CONFIG_APP_SELFTEST
     selftest_f1();
     selftest_f2_alloc_fail();
+    selftest_f5();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif
@@ -151,6 +252,13 @@ void app_main(void)
     } else if (cellular_wait_ip(MODEM_IP_TIMEOUT_MS)) {
         ESP_LOGI(TAG, "IP obtenue en %" PRIu32 " ms après le début de cellular_start()", esp_log_timestamp() - t0);
         diag_print_mem("après IP");                 // F3-T5
+        int dbm = 0;
+        if (cellular_get_signal_dbm(&dbm) == ESP_OK) {
+            ESP_LOGI(TAG, "signal %d dBm (cellular_get_signal_dbm, F5-04)", dbm);
+        }
+#if CONFIG_APP_F5_AT_STRESS
+        at_stress_start();
+#endif
     } else {
         ESP_LOGE(TAG, "pas d'IP en %d s (APN, couverture ?)", MODEM_IP_TIMEOUT_MS / 1000);
     }
@@ -164,7 +272,16 @@ void app_main(void)
 
     // Provisoire jusqu'à cloud_task (F11) : supervision de la liaison chaque seconde (F4).
     uint32_t last_reconnects = 0, last_hw_resets = 0;
+#if CONFIG_APP_F5_AT_STRESS
+    int64_t f5t2_at = esp_timer_get_time() + ((int64_t)CONFIG_APP_F5_AT_STRESS_S + 10) * 1000000;
+#endif
     for (;;) {
+#if CONFIG_APP_F5_AT_STRESS
+        if (f5t2_at != 0 && esp_timer_get_time() >= f5t2_at) {
+            f5t2_at = 0;
+            at_stress_f5t2();                       // après la fin des deux tâches de F5-T1
+        }
+#endif
         cellular_supervise();
         uint32_t rc, hw;
         cellular_get_stats(&rc, &hw);

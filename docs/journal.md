@@ -91,3 +91,15 @@ Câblage : A7670E RX ← GPIO4, TX → GPIO5, sans RTS/CTS, UART1 115 200 bauds,
 | F4-T2 (avec le correctif) | OK | `erreur 9, liaison perdue` à 131 s → premier essai à 162 s → cycle PWR 1/2 (HAT encore débranché : `ESP_ERR_TIMEOUT`) → essai 2 à 218 s → cycle PWR 2/2 → PIN, CSQ 19 (−75 dBm), enregistré en 2 s, CMUX → `IP de retour après 107 s et 2 essai(s)` ; aucun redémarrage de l'ESP32 ; RAM interne minimum inchangé (235 656 o) |
 | F4-05 | OK | Modem éteint ou resté en CMUX au démarrage : cycle PWR dans `cellular_start()` (validé en F3) |
 | F4-T1 / F4-T5 | à faire | Perte de couverture modem allumé (boîte métallique) : branche « pas de couverture : on attend » puis relance CMUX + PPP ; à noter : le modem peut répondre lui-même aux échos LCP sans réseau, la panne silencieuse sera détectée par MQTT (F11) |
+
+## F5 — Commandes AT partagées et qualité du signal (2026-12-07)
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement ; aucun `esp_modem_*` hors du composant `cellular` |
+| F5-T4 | OK | `selftest F5-T4 OK : csq_to_dbm 0/15/31/99 -> -113/-83/-51/0` |
+| F5-04 | OK | `signal -67 dBm (cellular_get_signal_dbm)` |
+| F5-T1 | OK (30 s) | Deux tâches `AT+CSQ` / `AT+CEREG?` : 1 488 et 1 487 réponses en 30 s, **0 croisée**, 0 délai dépassé, 0 ERROR, IP conservée ; durée raccourcie (5 min prévues) |
+| F5-T2, F5-T3 | reporté | `AT+COPS=?` 1 s ; appel pendant une récupération |
+
+RAM : avec les deux tâches de test (2 × 3 Ko de pile), RAM interne libre 264 411 o, minimum 232 032 o.

@@ -270,7 +270,7 @@ void cellular_log_signal(void)
         if (rssi == 99) {
             ESP_LOGW(TAG, "signal inconnu (CSQ 99)");
         } else {
-            ESP_LOGI(TAG, "signal CSQ %d (%d dBm)", rssi, -113 + 2 * rssi);
+            ESP_LOGI(TAG, "signal CSQ %d (%d dBm)", rssi, csq_to_dbm(rssi));
         }
     }
     char op[ESP_MODEM_C_API_STR_BUF_SIZE];
@@ -288,6 +288,7 @@ esp_err_t cellular_start(void)
 {
     s_eg = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(s_eg, ESP_ERR_NO_MEM, TAG, "event group");
+    ESP_RETURN_ON_ERROR(cellular_at_init(), TAG, "mutex AT");
     ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, on_ip, NULL, NULL),
                         TAG, "handler IP");
     ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(NETIF_PPP_STATUS, ESP_EVENT_ANY_ID, on_ppp_status, NULL, NULL),
@@ -325,7 +326,10 @@ esp_err_t cellular_start(void)
     esp_log_level_set("CMUX", ESP_LOG_ERROR);
     ESP_LOGI(TAG, "UART%d TX=GPIO%d RX=GPIO%d %d bauds, APN \"%s\"", MODEM_UART, MODEM_TX, MODEM_RX, MODEM_BAUD, MODEM_APN);
 
-    return cellular_bring_up(modem_sync, MODEM_REG_TIMEOUT_S);
+    cellular_exclusive_begin();                     // personne d'autre sur le canal AT pendant la mise en route
+    esp_err_t err = cellular_bring_up(modem_sync, MODEM_REG_TIMEOUT_S);
+    cellular_exclusive_end();
+    return err;
 }
 
 esp_err_t cellular_bring_up(esp_err_t (*sync)(void), int reg_timeout_s)

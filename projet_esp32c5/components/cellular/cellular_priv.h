@@ -28,3 +28,9 @@ void cellular_power_cycle(void);
 
 // Compteur de redémarrages matériels du modem (F4-06), tenu par recovery.c.
 void cellular_count_hw_reset(void);
+
+// F5 (at.c) : mutex du canal AT. Pendant une mise en route ou une récupération, le composant prend
+// le canal en exclusivité : cellular_at() échoue alors immédiatement (ESP_ERR_INVALID_STATE).
+esp_err_t cellular_at_init(void);
+void cellular_exclusive_begin(void);
+void cellular_exclusive_end(void);
