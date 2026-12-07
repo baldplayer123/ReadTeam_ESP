@@ -83,20 +83,28 @@ projet_esp32c5/
 ├─ partitions.csv
 ├─ .gitignore          build*/, managed_components/, sdkconfig, sdkconfig.old, secrets.h
 ├─ cmake/warnings.cmake
-├─ tools/            analyse_log.py (F14), wigle_collect.py (F12)
+├─ tools/            analyse_log.py (F14)
 ├─ main/
 │  ├─ CMakeLists.txt, idf_component.yml, Kconfig.projbuild
-│  ├─ app_main.c       demarrage + on_command (F13)
-│  └─ status.c         app_status_json (F14)
+│  ├─ app_main.c       démarrage, selftests, options de test, on_command (F13), boucle de supervision
+│  ├─ status.c/.h      app_status_json (F13, F14)
+│  └─ supervision.c    santé, signal en cache, RAM critique, relance MQTT (F14)
 └─ components/
-   ├─ core/            include/{types.h, app_config.h, secrets.h.example, diag.h}, diag.c (F1, F2)
+   ├─ core/            include/{types.h, session_types.h, civil_time.h, app_config.h, secrets.h.example, diag.h},
+   │                   diag.c (F1, F2)
    ├─ cellular/        modem.c (F3), recovery.c (F4), at.c (F5), time.c (F6), include/cellular.h
-   ├─ gps/             gps.c, gps_parse.c (F7), include/gps.h
-   ├─ scanners/        wifi_scan.c (F8), ble_scan.c (F9), include/scanners.h
+   ├─ gps/             gps.c, gps_parse.c (F7), include/{gps.h, gps_parse.h}
+   ├─ scanners/        wifi_scan.c (F8), ble_scan.c + ble_adv.c (F9), include/scanners.h
    ├─ session/         session.c (F10, F13), include/session.h
-   ├─ cloud/           mqtt.c (F11), telemetry.c + wigle.c (F12), commands.c (F13),
-   │                   supervision.c (F14), cloud_priv.h, include/cloud.h
+   ├─ cloud/           mqtt.c (F11), queue.c + wigle.c (F12), commands.c (F13), cloud_priv.h,
+   │                   include/{cloud.h, wigle.h}
    └─ control/         radio.c + jobs.c + portal.c (F15), include/{radio.h, portal.h}
+
+server/              (racine du dépôt) broker Mosquitto + tableau de bord, voir server/README.md
+├─ mqtt/             mosquitto.conf, acl (passwd généré, hors dépôt)
+├─ web/              app.py (FastAPI), bridge.py (MQTT), db.py (SQLite), wigle.py, static/
+├─ tools/            fake_device.py (faux module pour tester sans la carte)
+└─ setup.sh, run-local.sh, deploy.sh, remote-setup.sh, shell.nix
 ```
 
 **`core/include/app_config.h` consolidé** (source unique des réglages ; valeurs de départ à ajuster par mesure)
@@ -113,6 +121,8 @@ projet_esp32c5/
 #define MQTT_KEEPALIVE_S     60         // F11-01 ; LWT publié après 1,5 × keepalive
 #define MQTT_RECONNECT_MS    10000      // F11-01 : nouvel essai toutes les 10 s
 #define MQTT_NET_TIMEOUT_MS  10000
+#define MQTT_RETRANSMIT_MS   5000       // renvoi d'un QoS 1 non acquitté (défaut esp-mqtt : 1 s)
+#define PUBACK_TIMEOUT_MS    10000      // F12-07 : attente du PUBACK de chaque message
 #define BOARD_NAME           "ESP32-C5-WROOM-1"
 
 // --- modem 4G A7670E (F3, F4) : câblage et liaison ---
@@ -197,6 +207,10 @@ projet_esp32c5/
 // --- RAM / supervision (F2, F14) ---
 #define HEAP_ALERT_BYTES     20480      // W si RAM interne libre en dessous
 #define HEAP_CRIT_BYTES      8192       // redemarrage si plus gros bloc sous ce seuil 10 min
+#define HEAP_CRIT_WAIT_S     600        // F14-05 : durée tolérée sous HEAP_CRIT_BYTES
+#define MQTT_RESTART_AFTER_S 900        // F14-06 : IP sans MQTT depuis 15 min -> relance du client
+#define HEALTH_PERIOD_S      300        // F14-03 : ligne de santé toutes les 5 min
+#define SIGNAL_PERIOD_S      60         // signal lu une fois par minute (cache pour status)
 
 // --- gestionnaire de radio + portail (F15) ---
 #define RADIO_TASK_PRIO      4
@@ -391,10 +405,21 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 
+# Pile de app_main : esp_modem est démarré depuis cette tâche (à réduire après mesure)
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
 # Options de compilation communes
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y
 CONFIG_COMPILER_WARN_WRITE_STRINGS=y
 CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
+
+# --- MQTT (F11) : esp-mqtt en PSRAM (pile de la tâche, tampons, outbox) pour épargner la RAM interne.
+# La tâche MQTT ne doit alors ni écrire en flash/NVS ni désactiver le cache (handler compris).
+CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
+CONFIG_MQTT_BUFFERS_ON_EXTERNAL_MEMORY=y
+CONFIG_MQTT_USE_CUSTOM_CONFIG=y
+CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY=y
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
 ```
 
 Taille Flash et PSRAM fixées pour le module ESP32-C5-WROOM-1 N16R8 ; la partition `coredump` doit exister dans `partitions.csv`.
@@ -2168,7 +2193,7 @@ esp_err_t cloud_start(void)
 bool cloud_is_connected(void) { return xEventGroupGetBits(s_eg) & BIT_CONNECTED; }
 ```
 
-`cloud_priv.h` est un en-tête privé du composant (hors `include/`) : il partage les variables entre `mqtt.c`, `telemetry.c` et `commands.c` sans les exposer aux autres composants.
+`cloud_priv.h` est un en-tête privé du composant (hors `include/`) : il partage les variables entre `mqtt.c`, `queue.c` et `commands.c` sans les exposer aux autres composants.
 
 **Étapes de dev**
 
@@ -2367,7 +2392,7 @@ int wigle_chunk(const scan_session_t *s, int *wi, int *bi, char *buf, size_t len
 }
 ```
 
-`components/cloud/telemetry.c` (`PRIV_REQUIRES cjson esp_timer esp_app_format cellular`)
+`components/cloud/queue.c` (code de référence ; dans le projet : `PRIV_REQUIRES esp_hw_support mqtt cjson esp_timer esp_app_format scanners`, écarts listés plus bas)
 
 ```c
 #include <math.h>
@@ -2546,7 +2571,7 @@ int cloud_queue_len(void) { return s_count; }
 
 Avec PSRAM, la file couvre 30 sessions : 30 min de coupure en mode continu à 60 s par session, 2 h 30 à l'intervalle par défaut. Sans PSRAM, 3 sessions seulement.
 
-**Outil de collecte** — `tools/wigle_collect.py` (PC ; `pip install paho-mqtt`)
+**Outil de collecte** — `tools/wigle_collect.py` (PC ; `pip install paho-mqtt`). Non créé dans le projet : remplacé par le tableau de bord `server/` (bouton « Export WiGLE CSV ») ; gardé ici comme alternative minimale.
 
 ```python
 # Usage : python tools/wigle_collect.py broker.exemple ecole/esp32c5-01
@@ -2581,7 +2606,7 @@ client.loop_forever()
 1. `wigle.c` sur PC : compiler avec `-DHOST_TEST` et un `types.h` d'essai, tests F12-T1 à F12-T3.
 2. Pool et `cloud_session_begin()` / `commit()` ; `cloud_task` qui publie sans attendre de PUBACK.
 3. PUBACK, reprise par curseurs, résumé JSON en dernier.
-4. `wigle_collect.py` ; téléversement d'un premier fichier sur un compte WiGLE de test (F12-T4).
+4. Export CSV depuis le tableau de bord `server/` ; téléversement d'un premier fichier sur un compte WiGLE de test (F12-T4).
 5. Tests hors ligne et file pleine (F12-T5, F12-T6).
 6. Optionnel : flux `ext`.
 
@@ -2795,7 +2820,7 @@ CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 ```
 
-**Implémentation** — `components/cloud/supervision.c` (appelée par `cloud_task` ; `PRIV_REQUIRES cellular esp_timer`)
+**Implémentation** — code de référence ; dans le projet : `main/supervision.c`, appelée par la boucle de `main` (écarts listés plus bas)
 
 ```c
 #include "esp_timer.h"

@@ -13,6 +13,11 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
 - `mqtt/` : Mosquitto, mot de passe + ACL par compte, **sans TLS** pour l'instant (port 1883).
 - `web/` : FastAPI + paho-mqtt + SQLite ; page `static/` qui se met à jour seule (fetch toutes les 5 s).
 - `tools/fake_device.py` : faux module (mêmes formats) pour tester sans la carte.
+- Fiche du module : le serveur envoie `{"cmd":"status"}` à chaque `online` puis toutes les `STATUS_POLL_S`
+  secondes (60 par défaut, 0 pour désactiver) ; ces réponses automatiques ne s'affichent pas dans l'onglet
+  Commandes.
+- `remote-setup.sh` ne recrée le broker que si `mosquitto.conf`, `acl` ou `passwd` ont changé : redéployer
+  le site seul ne déconnecte pas le module.
 
 Fichiers générés, jamais versionnés : `secrets.env`, `device.env`, `mqtt/passwd`, `data/`.
 
