@@ -2,7 +2,9 @@
 
 Dec 7, 2026 · @jo
 
-Le firmware est découpé en 16 fonctionnalités (F0 à F15), à développer dans l'ordre. Pour chacune : exigences numérotées, ce qui est possible ou non, fonctionnement, code, étapes de développement, points d'attention, logs, options de debug, mesure de la RAM, et tests d'acceptation. Base : ESP32-C5, ESP-IDF v6.0, modem 4G en UART avec esp\_modem, MQTT par la 4G.
+Le firmware est découpé en 16 fonctionnalités (F0 à F15), à développer dans l'ordre. Pour chacune : exigences numérotées, ce qui est possible ou non, fonctionnement, code, étapes de développement, points d'attention, logs, options de debug, mesure de la RAM, et tests d'acceptation. Base : ESP32-C5, ESP-IDF v6.3, modem 4G en UART avec esp\_modem, MQTT par la 4G.
+
+**Matériel cible** : module Waveshare **ESP32-C5-WROOM-1** (16 Mo de Flash, 8 Mo de PSRAM) ; modem **SIMCom A7670E / A7670X** (série A76xx, 4G Cat-1 + GNSS selon la variante, HAT Coolwell / Waveshare), piloté en UART par commandes AT.
 
 ## Développer ce projet avec un agent
 
@@ -23,7 +25,7 @@ Ce cahier est fait pour être implémenté fonctionnalité par fonctionnalité (
 **Règles que l'agent doit respecter**
 
 - Charger `cmake/warnings.cmake` dès F0 (section Options de compilation C) : le build échoue sur tout avertissement.
-- **Ne pas inventer d'API ESP-IDF.** Cibler ESP-IDF v6.0. En cas de doute sur une signature ou un nom d'option, vérifier dans l'en-tête ou la doc de la version, ou s'arrêter et le signaler — jamais deviner.
+- **Ne pas inventer d'API ESP-IDF.** Cibler ESP-IDF v6.3 (version installée). En cas de doute sur une signature ou un nom d'option, vérifier dans l'en-tête ou la doc de la version, ou s'arrêter et le signaler — jamais deviner.
 - Toutes les limites et tous les réglages vivent dans `core/include/app_config.h` (bloc consolidé ci-dessous). Aucune valeur en dur ailleurs. Les secrets vivent dans `core/include/secrets.h`, inclus par `app_config.h` et ignoré par git.
 - **Règle d'or radio (F15)** : seul `components/control/radio.c` appelle `esp_wifi_set_mode` ou démarre un SoftAP. Tout le reste passe par un travail.
 - Pas de secret au dépôt : `AP_PASS`, les identifiants du broker et le secret HTTP vont dans `secrets.h` (hors suivi de version, modèle `secrets.h.example` versionné) ou en NVS.
@@ -33,17 +35,17 @@ Ce cahier est fait pour être implémenté fonctionnalité par fonctionnalité (
 
 | Point | Où | Pourquoi |
 | --- | --- | --- |
-| Commandes AT GNSS (`CGPS`/`QGPS`…) | F7 | Dépendent du modèle de modem ; l'exemple est SIMCom |
+| Commandes AT GNSS | F7 | Modem A7670E/X (série A76xx) : probablement `AT+CGNSSPWR` / `AT+CGNSSINFO` (format différent de `+CGPSINFO` de l'exemple SIM7600) ; confirmer dans le manuel AT A76XX, et vérifier sur l'étiquette que la variante possède le GNSS |
 | Champs `wifi_ap_record_t` (`phy_11a/ac`, `bandwidth`, `country`), `esp_wifi_set_band_mode` | F8 | Varient selon la version d'ESP-IDF |
 | Options NimBLE BLE 5 (`…_50_FEATURE_SUPPORT`, `EXT_ADV`), signature `ble_gap_ext_disc` | F9 | Noms et champs à confirmer dans `host/ble_gap.h` |
 | Noms `WIFI_AUTH_*` / `WIFI_CIPHER_TYPE_*` | F12 | Compléter le `switch` selon la version |
-| Présence de PSRAM (référence du module) | F12 | Décide `WIFI_MAX`, `BLE_MAX`, `CLOUD_QUEUE_LEN` |
+| Présence de PSRAM (référence du module) | F0, F12 | Réglé : 8 Mo de PSRAM, donc `CONFIG_SPIRAM=y` et la branche PSRAM de `WIFI_MAX`, `BLE_MAX`, `CLOUD_QUEUE_LEN` ; vérifier le nom des options PSRAM du C5 dans `menuconfig` |
 | Priorités des tâches système | F10 | Pour placer `scan_task` / `cloud_task` en dessous |
 | Toutes les valeurs « à mesurer » (RAM Wi-Fi/BLE/MQTT/portail, durées de scan) | F8, F9, F11, F12, F15 | Ce sont des mesures, pas des constantes à inventer |
 
-**Documentation ESP-IDF à consulter** (cible : esp32c5, v6.0)
+**Documentation ESP-IDF à consulter** (cible : esp32c5, v6.3)
 
-Base : `https://docs.espressif.com/projects/esp-idf/en/v6.0/esp32c5/`. Les chemins ci-dessous sont relatifs à cette base ; l'agent ouvre la page avant de coder la fonctionnalité pour vérifier signatures et options exactes de la version. Deux composants gérés ont leur doc propre (lignes marquées \*).
+Base : `https://docs.espressif.com/projects/esp-idf/en/v6.3/esp32c5/`. Les chemins ci-dessous sont relatifs à cette base ; l'agent ouvre la page avant de coder la fonctionnalité pour vérifier signatures et options exactes de la version. Deux composants gérés ont leur doc propre (lignes marquées \*).
 
 | Domaine | Page | Fn |
 | --- | --- | --- |
@@ -181,7 +183,7 @@ projet_esp32c5/
 
 **Prompt de départ pour l'agent** (à adapter)
 
-> Tu implémentes le firmware décrit dans ce cahier des charges, pour une carte ESP32-C5 sous ESP-IDF v6.0. Travaille une fonctionnalité à la fois, de F0 à F15, dans l'ordre. Pour chaque Fn : implémente le code de la section dans les fichiers de l'arborescence, puis donne-moi les commandes de build debug ET release (je les exécute et je te renvoie la sortie ; zéro avertissement sur nos composants), puis la procédure des tests Fn-Tx (au moins les exigences DOIT) que j'exécute sur la carte, puis la commande de commit. Tu n'exécutes toi-même aucune commande de build, de flash, de test ni de git. Respecte `cmake/warnings.cmake`, mets toutes les constantes dans `app_config.h` et les secrets dans `secrets.h`, n'invente aucune API ESP-IDF (en cas de doute, vérifie la doc v6.0 ou arrête-toi et demande), et n'appelle `esp_wifi_set_mode` que dans `radio.c`. Avant de coder une fonctionnalité marquée « à vérifier », confirme les points du tableau correspondant. Ne mets aucun secret dans le dépôt. Arrête-toi à la fin de chaque fonctionnalité pour que je valide sur le matériel.
+> Tu implémentes le firmware décrit dans ce cahier des charges, pour une carte ESP32-C5 sous ESP-IDF v6.3. Travaille une fonctionnalité à la fois, de F0 à F15, dans l'ordre. Pour chaque Fn : implémente le code de la section dans les fichiers de l'arborescence, puis donne-moi les commandes de build debug ET release (je les exécute et je te renvoie la sortie ; zéro avertissement sur nos composants), puis la procédure des tests Fn-Tx (au moins les exigences DOIT) que j'exécute sur la carte, puis la commande de commit. Tu n'exécutes toi-même aucune commande de build, de flash, de test ni de git. Respecte `cmake/warnings.cmake`, mets toutes les constantes dans `app_config.h` et les secrets dans `secrets.h`, n'invente aucune API ESP-IDF (en cas de doute, vérifie la doc v6.3 ou arrête-toi et demande), et n'appelle `esp_wifi_set_mode` que dans `radio.c`. Avant de coder une fonctionnalité marquée « à vérifier », confirme les points du tableau correspondant. Ne mets aucun secret dans le dépôt. Arrête-toi à la fin de chaque fonctionnalité pour que je valide sur le matériel.
 
 ## Conventions
 
@@ -271,7 +273,10 @@ Deux configurations construites dans deux dossiers séparés, à partir d'un soc
 **`sdkconfig.defaults` (commun)**
 
 ```
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_IDF_TARGET="esp32c5"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# module N16R8 : 8 Mo de PSRAM
+CONFIG_SPIRAM=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_LWIP_PPP_SUPPORT=y
@@ -284,7 +289,7 @@ CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 ```
 
-Adapter la taille Flash à la référence du module ; la partition `coredump` doit exister dans `partitions.csv`.
+Taille Flash et PSRAM fixées pour le module ESP32-C5-WROOM-1 N16R8 ; la partition `coredump` doit exister dans `partitions.csv`.
 
 **`sdkconfig.debug`**
 
@@ -437,14 +442,14 @@ target_compile_options(${COMPONENT_LIB} PRIVATE ${APP_C_WARNINGS})
 ```yaml
 # main/idf_component.yml
 dependencies:
-  idf: ">=6.0"
+  idf: ">=6.3"
   espressif/esp_modem: "*"
   espressif/mqtt: "*"      # retiré d'ESP-IDF en v6.0
   espressif/cjson: "*"     # idem
 ```
 
 ```
-# partitions.csv (Flash 8 Mo)
+# partitions.csv (Flash 16 Mo ; l'espace libre restant permettra d'ajouter des partitions OTA)
 # Name,   Type, SubType,  Offset, Size
 nvs,      data, nvs,      ,       0x6000
 phy_init, data, phy,      ,       0x1000
@@ -2101,7 +2106,7 @@ bool cloud_is_connected(void) { return xEventGroupGetBits(s_eg) & BIT_CONNECTED;
 Exemple produit par le code ci-dessous (test F12-T1) :
 
 ```
-WigleWifi-1.6,appRelease=1.0.0,model=ESP32-C5,release=v6.0,device=esp32c5-01,display=,board=ESP32-C5-WROOM-1,brand=Espressif,star=Sol,body=3,subBody=0
+WigleWifi-1.6,appRelease=1.0.0,model=ESP32-C5,release=v6.3,device=esp32c5-01,display=,board=ESP32-C5-WROOM-1,brand=Espressif,star=Sol,body=3,subBody=0
 MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type
 a4:2b:b0:11:22:33,"Café, ""libre""",[WPA2-PSK-CCMP][ESS],2026-12-07 12:33:17,149,5745,-67,48.8570000,2.3530000,36,10.0,,,WIFI
 86:76:3f:4c:f0:3b,,[WPA2-PSK-CCMP][WPA3-SAE-CCMP][WPS][ESS],2026-12-07 12:33:02,1,2412,-89,48.8566000,2.3522000,35,4.5,,,WIFI
