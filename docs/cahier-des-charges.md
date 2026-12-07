@@ -1876,7 +1876,7 @@ Réglages dans `app_config.h` : `BLE_SCAN_MS 10000`, `BLE_PASSIVE 0`, `BLE_CODED
 | Position 2 | 2 s |
 | **Total** | **< 44 s**, d'où l'intervalle minimal de 60 s |
 
-**Modèle de données** (`core/include/types.h`, avec `wifi_obs_t` de F8 et `ble_obs_t` de F9)
+**Modèle de données** (`core/include/session_types.h` : à part de `types.h`, qui reste compilable sur PC sans `app_config.h` ; avec `wifi_obs_t` de F8 et `ble_obs_t` de F9 ; le firmware ajoute `bool time_valid`, heure valide au début, pour F6-05)
 
 ```c
 typedef struct {
@@ -2018,6 +2018,8 @@ esp_err_t session_set_interval(uint32_t s)
 
 uint32_t session_get_interval(void) { return s_interval_s; }
 ```
+
+`gps_read(&pos, 0)` fait une seule requête et ne journalise l'absence de fix qu'en D (positions 1 et 2). En attendant les réglages (F13), l'intervalle vient de `SCAN_INTERVAL_S` ou de l'option `CONFIG_APP_SESSION_INTERVAL_S` ; en attendant la file (F12), `cloud_session_begin()` fournit un emplacement unique en PSRAM.
 
 Dans `app_config.h` : `SCAN_INTERVAL_S 300`, `SCAN_TASK_STACK 4096`, `SCAN_TASK_PRIO 3`, `WIFI_PASSIVE_EVERY 5`. `time_set_utc(t)` (ajoutée à `time.c`, F6) appelle `settimeofday()` et journalise W « heure réglée par le GNSS ». La priorité reste sous celles des tâches système (Wi-Fi, lwIP, NimBLE, esp\_modem) : les vérifier avec `diag_print_tasks()`.
 

@@ -113,6 +113,10 @@ esp_err_t gps_read(gps_position_t *pos, int wait_s)
         vTaskDelay(pdMS_TO_TICKS(left_ms < 1000 ? left_ms : 1000));
     }
     pos->valid = false;
+    if (wait_s == 0) {                          // lecture unique (positions 1 et 2 d'une session)
+        ESP_LOGD(TAG, "pas de fix (lecture unique) : \"%s\"", last);
+        return ESP_ERR_TIMEOUT;
+    }
     ESP_LOGW(TAG, "pas de fix en %d s", wait_s);
     check_power_after_timeout(last);
     return ESP_ERR_TIMEOUT;

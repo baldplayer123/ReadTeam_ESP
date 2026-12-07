@@ -61,3 +61,6 @@ bool cclk_parse(const char *r, time_t *out);
 
 // Repli : règle l'heure système sur l'horloge du modem si elle est plausible.
 esp_err_t time_from_modem(void);
+
+// Repli F10-10 : règle l'heure système sur l'heure UTC d'un fix GNSS (journalisé en W).
+void time_set_utc(int64_t utc);

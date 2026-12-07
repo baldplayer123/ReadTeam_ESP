@@ -20,6 +20,7 @@
 #include "cellular.h"
 #include "gps.h"
 #include "scanners.h"
+#include "session.h"
 #include "esp_wifi_types.h"   // WIFI_AUTH_* / WIFI_CIPHER_TYPE_* (selftest F8)
 
 static const char *TAG = "main";
@@ -741,6 +742,15 @@ void app_main(void)
         ESP_LOGE(TAG, "BLE indisponible : pas de scan");
     }
 
+#if !CONFIG_APP_F8_SCAN_LOOP && !CONFIG_APP_F9_SCAN_LOOP    // les tests F8/F9 occupent déjà la radio
+#if CONFIG_APP_SESSION_INTERVAL_S >= 0
+    session_set_interval(CONFIG_APP_SESSION_INTERVAL_S);
+#endif
+    if (session_start() != ESP_OK) {                // F10
+        ESP_LOGE(TAG, "scan_task non créée");
+    }
+#endif
+
     diag_print_mem("boot");                         // F2-01
     diag_print_stack("main", NULL);                 // F2-02 (scan_task / cloud_task à partir de F10 / F11)
     diag_print_tasks();                             // F2-04 (debug)
@@ -751,7 +761,30 @@ void app_main(void)
 #if CONFIG_APP_F5_AT_STRESS
     int64_t f5t2_at = esp_timer_get_time() + ((int64_t)CONFIG_APP_F5_AT_STRESS_S + 10) * 1000000;
 #endif
+#if CONFIG_APP_F10_API_TEST
+    int64_t f10_t0 = esp_timer_get_time();
+    int f10_step = 0;
+#endif
     for (;;) {
+#if CONFIG_APP_F10_API_TEST
+        int64_t f10_s = (esp_timer_get_time() - f10_t0) / 1000000;
+        if (f10_step == 0 && f10_s >= 10) {
+            ESP_LOGW(TAG, "F10-T4 (2) : demande pendant une session -> une seule session juste après");
+            session_request_now();
+            session_request_now();                  // deux demandes : toujours une seule session
+            f10_step++;
+        } else if (f10_step == 1 && f10_s >= 150) {
+            ESP_LOGW(TAG, "F10-T4 (1) : demande pendant l'attente -> session en moins de 1 s");
+            session_request_now();
+            f10_step++;
+        } else if (f10_step == 2 && f10_s >= 200) {
+            ESP_LOGW(TAG, "F10-T5 : 59 et 3601 refusés, puis 60");
+            session_set_interval(59);
+            session_set_interval(3601);
+            session_set_interval(60);
+            f10_step++;
+        }
+#endif
 #if CONFIG_APP_F5_AT_STRESS
         if (f5t2_at != 0 && esp_timer_get_time() >= f5t2_at) {
             f5t2_at = 0;

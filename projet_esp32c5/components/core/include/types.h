@@ -71,3 +71,4 @@ typedef struct {
     char     name[32];        // octets quelconques (échapper en F12)
     uint16_t t_off_s;         // secondes depuis le début de session (premier rapport)
 } ble_obs_t;
+

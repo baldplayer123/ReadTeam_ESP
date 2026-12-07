@@ -63,6 +63,24 @@ menu "Application"
         depends on APP_F9_SCAN_LOOP
         default 10
 
+    config APP_SESSION_INTERVAL_S
+        int "Intervalle des sessions (s) : -1 = SCAN_INTERVAL_S, 0 = continu, 60..3600"
+        default -1
+        range -1 3600
+        help
+            En attendant les réglages (F13) : remplace SCAN_INTERVAL_S d'app_config.h.
+            60 pendant le développement.
+
+    config APP_F10_API_TEST
+        bool "Test F10-T4/T5 : session_request_now() et session_set_interval()"
+        default n
+        help
+            Après le démarrage de scan_task (intervalle de départ 300 s) :
+            +10 s, demande pendant la 1re session (une seule session de plus juste après) ;
+            +150 s, demande pendant l'attente (session en moins de 1 s) ;
+            +200 s, intervalles 59 et 3601 (refusés) puis 60 (session suivante
+            au plus 60 s après la précédente).
+
     config APP_F5_AT_STRESS
         bool "Test F5-T1/T2/T3 : deux tâches envoient AT+CSQ / AT+CEREG? en boucle"
         default n

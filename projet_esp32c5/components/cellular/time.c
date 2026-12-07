@@ -93,3 +93,11 @@ esp_err_t time_from_modem(void)
     log_utc("modem", t);
     return ESP_OK;
 }
+
+void time_set_utc(int64_t utc)
+{
+    struct timeval tv = {.tv_sec = (time_t)utc};
+    settimeofday(&tv, NULL);
+    ESP_LOGW(TAG, "repli : heure prise sur le GNSS");
+    log_utc("GNSS", (time_t)utc);
+}

@@ -177,3 +177,21 @@ Coût fixe à la compilation (code IRAM et données imposés par les pilotes) : 
 **Décision pour F11.** Il reste ≈ 68 Ko de minimum. Les tampons TLS (mbedTLS) iront en PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`) : l'avertissement d'ESP-IDF ne concerne que le chiffrement de la flash, qui n'est pas utilisé ici (la flash, qui contient les secrets, est de toute façon lisible par qui tient la carte). Pistes supplémentaires si besoin : pile de `main` (8 Ko, 1,1 Ko utilisés), arrêt du BLE hors des scans (gestionnaire de radio, F15).
 
 Piles : `nimble_host` 4 184 o libres sur 5 120 ; `ble_ll_task` 3 508 sur 4 096 ; `wifi` 5 180 sur 6 656 ; `radio_loop` 2 832 sur 4 096.
+
+## F10 — Session de scan (2026-12-07)
+
+Provisoire : un seul emplacement de session en PSRAM (file réelle en F12) ; intervalle tiré d'`app_config.h` ou de `CONFIG_APP_SESSION_INTERVAL_S` (réglages en F13). Fréquence définitive : voir `docs/TODO.md`.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Après ajout d'`esp_memory_utils.h` dans `cloud/queue.c` (déclaration implicite d'`esp_ptr_external_ram`) |
+| F10-01 / F10-T1 | OK (partiel) | Intervalle 60 s : débuts à 33,1 s et 93,1 s (écart 60,0 s) ; à confirmer sur 1 h |
+| F10-02 / F10-04 | OK | #1 à froid : `fix 011` (premier fix 21 s après l'allumage du GNSS, pendant le Wi-Fi), session poursuivie sans attendre la position |
+| F10-T6 | mesuré | Session complète 20,5 s (GNSS chaud), 30,5 s (GNSS froid : 10 s d'attente de position 0), 23,8 s avec la passe passive ; budget de 60 s largement tenu |
+| F10-T2 / F10-03 | OK | 3 sessions, RESET, la suivante porte le n° 4 |
+| F10-T4 (pendant une session) | OK | Deux `session_request_now()` pendant la #4 → une seule session (#5) 20 ms après la fin de la #4 |
+| F8-07 | OK | #5 (identifiant multiple de 5) : passe passive, +6 réseaux en 8,5 s |
+| F10-T4 (pendant l'attente) | OK | Demande à 182 058 ms (intervalle 300 s, prochaine session prévue à 362 s) → `session demandée` à 182 058 ms (< 1 s) ; #6 en 20,5 s |
+| F10-T5 / F10-06 | OK (refus) | 59 et 3601 refusés (W), 60 accepté à 232 058 ms ; session suivante attendue à ≈ 242 s (60 s après le début de la #6) : à confirmer |
+
+Pile `scan_task` : 2 040 o jamais utilisés sur 4 096 (marge > 1 Ko : taille gardée). RAM interne minimum stable entre sessions (68 004 → 67 900 o).
