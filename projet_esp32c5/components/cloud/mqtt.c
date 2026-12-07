@@ -16,10 +16,21 @@ static const char *TAG = "cloud";
 
 esp_mqtt_client_handle_t g_mqtt;
 EventGroupHandle_t s_eg;
-volatile int s_last_puback_id = -1;
 static volatile uint32_t s_connects, s_disconnects;     // F11-07
 
-#define LOG_DATA_MAX 128            // octets de contenu affichés (F11 étape 4, avant F13)
+#define PUBACK_RING 8
+static volatile int s_puback[PUBACK_RING] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static volatile unsigned s_puback_pos;
+
+bool cloud_puback_seen(int mid)
+{
+    for (int i = 0; i < PUBACK_RING; i++) {
+        if (s_puback[i] == mid) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static void log_error(const esp_mqtt_error_codes_t *eh)
 {
@@ -71,16 +82,12 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGD(TAG, "abonnement confirmé (msg %d)", e->msg_id);
         break;
     case MQTT_EVENT_PUBLISHED:                              // PUBACK d'un message QoS 1 (F12)
-        s_last_puback_id = e->msg_id;
+        s_puback[s_puback_pos++ % PUBACK_RING] = e->msg_id;
         xEventGroupSetBits(s_eg, BIT_PUBACK);
         break;
     case MQTT_EVENT_DATA:
-        // F13 remplacera ce log par commands_on_data(e). topic/data ne sont PAS terminés par \0.
-        if (e->current_data_offset == 0) {
-            ESP_LOGI(TAG, "reçu %.*s : %d o%s%s : %.*s", e->topic_len, e->topic, e->total_data_len,
-                     e->retain ? ", retenu" : "", e->data_len != e->total_data_len ? ", fragmenté" : "",
-                     e->data_len < LOG_DATA_MAX ? e->data_len : LOG_DATA_MAX, e->data);
-        }
+        ESP_LOGD(TAG, "reçu %.*s : %d o", e->topic_len, e->topic, e->total_data_len);
+        commands_on_data(e);                                    // F13 (seul abonnement : cmd)
         break;
     case MQTT_EVENT_ERROR:
         log_error(e->error_handle);
@@ -92,6 +99,7 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 esp_err_t cloud_start(void)
 {
+    ESP_RETURN_ON_ERROR(cloud_queue_init(), TAG, "file des sessions");   // F12 : avant session_start()
     s_eg = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(s_eg, ESP_ERR_NO_MEM, TAG, "event group");
     const esp_mqtt_client_config_t cfg = {
@@ -109,6 +117,7 @@ esp_err_t cloud_start(void)
         },
         .network.reconnect_timeout_ms = MQTT_RECONNECT_MS,
         .network.timeout_ms = MQTT_NET_TIMEOUT_MS,
+        .session.message_retransmit_timeout = MQTT_RETRANSMIT_MS, // 1 s par défaut : doublons sur 4G lente
         .buffer.size = 2048,
         .buffer.out_size = MSG_MAX_BYTES + 256,             // un message WiGLE complet (F12)
     };
@@ -121,7 +130,15 @@ esp_err_t cloud_start(void)
 #else
     ESP_LOGW(TAG, "client MQTT démarré SANS identifiants (MQTT_USER absent de secrets.h) : %s", MQTT_URI);
 #endif
-    return ESP_OK;
+    return cloud_task_start();                                  // F12 : envoi des sessions
+}
+
+esp_err_t cloud_restart(void)
+{
+    ESP_RETURN_ON_FALSE(g_mqtt, ESP_ERR_INVALID_STATE, TAG, "client non créé");
+    esp_mqtt_client_stop(g_mqtt);                               // efface aussi BIT_CONNECTED (DISCONNECTED)
+    xEventGroupClearBits(s_eg, BIT_CONNECTED);
+    return esp_mqtt_client_start(g_mqtt);
 }
 
 bool cloud_is_connected(void)

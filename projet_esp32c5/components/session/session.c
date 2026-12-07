@@ -21,11 +21,57 @@
 static const char *TAG = "session";
 
 static TaskHandle_t s_task;
-static volatile uint32_t s_interval_s = SCAN_INTERVAL_S;      // F13 : relu des réglages
+static volatile uint32_t s_interval_s = SCAN_INTERVAL_S;      // F13 : relu des réglages (NVS "cfg")
+static volatile bool s_dirty;                                 // intervalle changé, à sauvegarder
 
 static bool interval_ok(uint32_t s)
 {
     return s == 0 || (s >= 60 && s <= 3600);
+}
+
+// F13-03 : réglages persistants, namespace "cfg". Lus dans session_start() (tâche main), écrits
+// seulement par scan_task : jamais depuis la tâche MQTT, dont la pile est en PSRAM (une écriture
+// flash désactive le cache, donc l'accès à la PSRAM).
+static void settings_load(void)
+{
+    nvs_handle_t h;
+    uint32_t v;
+    if (nvs_open("cfg", NVS_READONLY, &h) != ESP_OK) {
+        ESP_LOGI(TAG, "aucun réglage sauvegardé : intervalle par défaut %" PRIu32 " s", s_interval_s);
+        return;                                                 // premier démarrage : rien à lire
+    }
+    if (nvs_get_u32(h, "interval", &v) == ESP_OK) {
+        if (interval_ok(v)) {
+            s_interval_s = v;
+            ESP_LOGI(TAG, "intervalle sauvegardé : %" PRIu32 " s%s", v, v ? "" : " (continu)");
+        } else {
+            ESP_LOGW(TAG, "intervalle stocké invalide (%" PRIu32 "), défaut %d s", v, SCAN_INTERVAL_S);
+        }
+    }
+    nvs_close(h);
+}
+
+// Appelée par scan_task : écrit l'intervalle s'il a changé depuis la dernière sauvegarde (usure).
+static void settings_save_if_dirty(void)
+{
+    if (!s_dirty) {
+        return;
+    }
+    s_dirty = false;
+    uint32_t v = s_interval_s, old = UINT32_MAX;
+    nvs_handle_t h;
+    if (nvs_open("cfg", NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "intervalle non sauvegardé (NVS)");
+        return;
+    }
+    if (nvs_get_u32(h, "interval", &old) != ESP_OK || old != v) {
+        if (nvs_set_u32(h, "interval", v) == ESP_OK && nvs_commit(h) == ESP_OK) {
+            ESP_LOGI(TAG, "intervalle %" PRIu32 " s sauvegardé", v);
+        } else {
+            ESP_LOGW(TAG, "intervalle non sauvegardé");
+        }
+    }
+    nvs_close(h);
 }
 
 // F10-03 : identifiant persistant, +1 à chaque session (une écriture NVS par session).
@@ -124,6 +170,7 @@ static void scan_task(void *arg)
             esp_task_wdt_reset();
             if (bits & NOTIF_RECONF) {
                 next = last + (int64_t)s_interval_s * 1000000;
+                settings_save_if_dirty();
             }
             if (!(bits & NOTIF_SCAN_NOW)) {
                 continue;
@@ -132,6 +179,15 @@ static void scan_task(void *arg)
         }
         last = esp_timer_get_time();
         run_session();
+#if CONFIG_APP_F14_WDT_TEST
+        static int f14_n;
+        if (++f14_n == 3) {
+            ESP_LOGW(TAG, "F14-T1 : boucle infinie volontaire dans scan_task (watchdog attendu < 35 s)");
+            for (;;) {
+            }
+        }
+#endif
+        settings_save_if_dirty();                               // intervalle changé pendant la session
         next = last + (int64_t)s_interval_s * 1000000;           // depuis le début : pas de dérive ; 0 = continu
     }
 }
@@ -141,6 +197,7 @@ esp_err_t session_start(void)
     if (s_task != NULL) {
         return ESP_OK;
     }
+    settings_load();                                            // F13-03
     BaseType_t ok = xTaskCreate(scan_task, "scan_task", SCAN_TASK_STACK, NULL, SCAN_TASK_PRIO, &s_task);
     if (ok != pdPASS) {
         return ESP_ERR_NO_MEM;
@@ -162,7 +219,10 @@ esp_err_t session_set_interval(uint32_t s)
         ESP_LOGW(TAG, "intervalle %" PRIu32 " s refusé (0 ou 60..3600)", s);
         return ESP_ERR_INVALID_ARG;
     }
-    s_interval_s = s;                                           // F13 : sauvegarde dans les réglages
+    if (s != s_interval_s) {
+        s_interval_s = s;
+        s_dirty = true;                                         // sauvegardé par scan_task (F13-03)
+    }
     if (s_task != NULL) {
         xTaskNotify(s_task, NOTIF_RECONF, eSetBits);
     }

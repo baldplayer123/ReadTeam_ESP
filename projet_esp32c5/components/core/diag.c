@@ -17,7 +17,7 @@ static const char *TAG = "diag";
 // F1-01 : identification et cause du reset
 // ---------------------------------------------------------------------------
 
-static const char *reset_str(esp_reset_reason_t r)
+const char *diag_reset_str(esp_reset_reason_t r)
 {
     switch (r) {
     case ESP_RST_POWERON:    return "POWERON";
@@ -75,7 +75,7 @@ void diag_print_boot_info(uint32_t boot)
 
     ESP_LOGI(TAG, "%s %s (build %s %s), IDF %s", a->project_name, a->version, a->date, a->time, a->idf_ver);
     ESP_LOGI(TAG, "puce rév. v%d.%d, reset %s, démarrage n°%" PRIu32,
-             c.revision / 100, c.revision % 100, reset_str(esp_reset_reason()), boot);
+             c.revision / 100, c.revision % 100, diag_reset_str(esp_reset_reason()), boot);
 }
 
 // ---------------------------------------------------------------------------

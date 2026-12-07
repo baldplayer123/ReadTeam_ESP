@@ -11,13 +11,42 @@ esp_err_t cloud_start(void);
 // Vrai uniquement entre MQTT_EVENT_CONNECTED et MQTT_EVENT_DISCONNECTED (F11-04).
 bool cloud_is_connected(void);
 
+// Arrête puis redémarre le client MQTT (F14-06). Jamais depuis le handler de commandes.
+esp_err_t cloud_restart(void);
+
 // Nombre de connexions et de déconnexions au broker depuis le démarrage (F11-07). NULL accepté.
 void cloud_get_stats(uint32_t *connects, uint32_t *disconnects);
 
-// --- File des sessions (F12) ---
+// --- File des sessions (F12) : CLOUD_QUEUE_LEN sessions en PSRAM, envoyées par cloud_task ---
 // Emplacement libre où scan_task écrit directement la session suivante (jamais NULL).
-// PROVISOIRE (F10) : un seul emplacement en PSRAM ; la vraie file arrive en F12.
+// cloud_start() doit avoir été appelé avant.
 scan_session_t *cloud_session_begin(void);
 
-// Confie à la file la session écrite dans l'emplacement donné par cloud_session_begin().
+// Ajoute en fin de file la session écrite dans l'emplacement donné par cloud_session_begin().
+// File pleine : la plus ancienne qui n'est pas en cours d'envoi est jetée et comptée (F12-08).
 void cloud_session_commit(void);
+
+// Sessions en attente d'envoi.
+int cloud_queue_len(void);
+
+typedef struct {
+    uint32_t sent;          // sessions envoyées en entier (résumé acquitté)
+    uint32_t dropped;       // jetées, file pleine
+    uint32_t failed;        // tentatives d'envoi interrompues (reprises ensuite)
+    uint32_t rows;          // lignes WiGLE envoyées
+    uint32_t nofix;         // observations sans position, non émises
+    uint32_t queued;        // en attente
+} cloud_stats_t;
+
+void cloud_get_queue_stats(cloud_stats_t *out);
+
+// --- Commandes (F13) : ecole/<id>/cmd -> handler fourni par main -> réponse sur ecole/<id>/ack ---
+// Le handler reçoit le nom de la commande et la requête JSON, complète la réponse (rep) et renvoie
+// ESP_OK, ESP_ERR_NOT_FOUND (commande inconnue -> "unknown") ou ESP_ERR_INVALID_ARG ("range").
+// Il tourne dans la tâche MQTT (pile en PSRAM) : actions instantanées seulement, ni commande AT,
+// ni attente, ni écriture flash/NVS.
+struct cJSON;
+typedef esp_err_t (*cloud_cmd_handler_t)(const char *cmd, const struct cJSON *req, struct cJSON *rep);
+
+// À appeler avant cloud_start().
+void cloud_set_command_handler(cloud_cmd_handler_t fn);

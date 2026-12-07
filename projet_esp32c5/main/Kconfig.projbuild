@@ -71,6 +71,14 @@ menu "Application"
             En attendant les réglages (F13) : remplace SCAN_INTERVAL_S d'app_config.h.
             60 pendant le développement.
 
+    config APP_F14_WDT_TEST
+        bool "Test F14-T1 : scan_task bloquée après 3 sessions"
+        default n
+        help
+            Après la 3e session, scan_task boucle sans fin sans nourrir le watchdog :
+            "Task watchdog got triggered" citant scan_task en moins de 35 s, core dump,
+            redémarrage, puis "reset TASK_WDT" au démarrage suivant.
+
     config APP_F10_API_TEST
         bool "Test F10-T4/T5 : session_request_now() et session_set_interval()"
         default n

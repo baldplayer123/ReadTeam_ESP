@@ -9,6 +9,8 @@
 #define MQTT_KEEPALIVE_S     60         // F11-01 ; LWT publié après 1,5 × keepalive
 #define MQTT_RECONNECT_MS    10000      // F11-01 : nouvel essai toutes les 10 s
 #define MQTT_NET_TIMEOUT_MS  10000
+#define MQTT_RETRANSMIT_MS   5000       // renvoi d'un QoS 1 non acquitté (défaut esp-mqtt : 1 s)
+#define PUBACK_TIMEOUT_MS    10000      // F12-07 : attente du PUBACK de chaque message
 #define BOARD_NAME           "ESP32-C5-WROOM-1"
 
 // --- modem 4G A7670E (F3, F4) : câblage et liaison ---
@@ -93,6 +95,10 @@
 // --- RAM / supervision (F2, F14) ---
 #define HEAP_ALERT_BYTES     20480      // W si RAM interne libre en dessous
 #define HEAP_CRIT_BYTES      8192       // redemarrage si plus gros bloc sous ce seuil 10 min
+#define HEAP_CRIT_WAIT_S     600        // F14-05 : durée tolérée sous HEAP_CRIT_BYTES
+#define MQTT_RESTART_AFTER_S 900        // F14-06 : IP sans MQTT depuis 15 min -> relance du client
+#define HEALTH_PERIOD_S      300        // F14-03 : ligne de santé toutes les 5 min
+#define SIGNAL_PERIOD_S      60         // signal lu une fois par minute (cache pour status)
 
 // --- gestionnaire de radio + portail (F15) ---
 #define RADIO_TASK_PRIO      4

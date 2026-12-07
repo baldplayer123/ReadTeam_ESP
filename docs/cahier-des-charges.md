@@ -2534,6 +2534,14 @@ esp_err_t cloud_task_start(void)                                // avant session
 int cloud_queue_len(void) { return s_count; }
 ```
 
+**Mise en œuvre retenue (écarts avec le code ci-dessus).**
+- Pool et `cloud_task` dans `cloud/queue.c` (pas `telemetry.c`) ; `cloud_queue_init()` est appelée par `cloud_start()`, avant `session_start()`. `s_buf` (4 Ko) est alloué en PSRAM, pas en RAM interne statique ; en-tête WiGLE 400 o (≈ 340 o utilisés).
+- PUBACK : `mqtt.c` garde les 8 derniers identifiants acquittés (`cloud_puback_seen(mid)`) au lieu d'un seul `s_last_puback_id`, pour qu'un PUBACK d'un autre message (`ack` F13, `online`) ne masque pas celui attendu. `publish_wait()` abandonne dès la déconnexion (reprise au même message). `message_retransmit_timeout` porté à 5 s (`MQTT_RETRANSMIT_MS`) : la valeur par défaut d'1 s renvoie des doublons sur une 4G lente.
+- Coordonnées (7 décimales) et précision (1 décimale) écrites en virgule fixe par des entiers : sortie bornée, sans `%f`.
+- `cellular_supervise()` reste dans la boucle de `main` jusqu'à F14 : une récupération du modem peut bloquer ≈ 45 s, plus que le TWDT de 30 s de `cloud_task`.
+- Résumé : champ `time_valid` en plus. `cloud_get_queue_stats()` donne envoyées / jetées / échecs / lignes / nofix / en attente.
+- Tests F12-T1 à T3 sur la carte (`selftest_f12`, `CONFIG_APP_SELFTEST`) plutôt que sur PC. Côté serveur, `server/` remplace `wigle_collect.py` (export CSV depuis le tableau de bord, doublons QoS 1 éliminés par l'adresse et l'heure).
+
 **Dimensionnement.** Les valeurs utilisées ici (`WIFI_MAX`, `BLE_MAX`, `CLOUD_QUEUE_LEN`, `MSG_MAX_BYTES`, `GNSS_UERE_M`, `GNSS_DEFAULT_ACC_M`, `BOARD_NAME`, `CLOUD_TASK_STACK`, `CLOUD_TASK_PRIO`) sont dans le bloc consolidé de `app_config.h` (début du document) ; ne pas les redéfinir. Le choix dépend de `CONFIG_SPIRAM` : avec PSRAM, 31 emplacements × 10,8 Ko ≈ 335 Ko en PSRAM ; sans PSRAM, 4 × 6,3 Ko ≈ 25 Ko de RAM interne.
 
 Avec PSRAM, la file couvre 30 sessions : 30 min de coupure en mode continu à 60 s par session, 2 h 30 à l'intervalle par défaut. Sans PSRAM, 3 sessions seulement.
@@ -2728,6 +2736,13 @@ static void settings_save_interval(uint32_t v)            // appelée par sessio
 4. Tests de robustesse F13-T2, F13-T4.
 5. Optionnel : jeton.
 
+**Mise en œuvre retenue (écarts avec le code ci-dessus).**
+- Sauvegarde NVS de l'intervalle par `scan_task` (sur `NOTIF_RECONF` et après chaque session), jamais dans `on_command()` : le handler tourne dans la tâche MQTT, dont la pile est en PSRAM (F11), inaccessible pendant une écriture flash. `session_set_interval()` ne fait que changer la variable et notifier.
+- `settings_load()` dans `session_start()` ; l'option de dev `CONFIG_APP_SESSION_INTERVAL_S` est appliquée après, et sauvegardée comme une commande.
+- Jeton F13-07 non retenu : l'ACL du broker n'autorise que le compte `server` à publier sur `cmd`.
+- Profondeur JSON limitée à 4 avant `cJSON_ParseWithLength()` (cJSON est récursif, pile MQTT de 6 Ko) ; `rid` recopié seulement s'il est nombre ou chaîne.
+- `cloud_cmd_handler_t` déclaré avec `struct cJSON` (déclaration anticipée) : `cloud.h` ne dépend pas de cJSON. `app_status_json()` dans `main/status.c` dès F13 : version, uptime, démarrages, cause du reset, RAM interne (libre, min, plus gros bloc), PSRAM, IP, MQTT, compteurs de liaison, intervalle, file et compteurs d'envoi ; signal et âge du fix en F14 (valeurs en cache, pas de commande AT).
+
 **Points d'attention.** Une commande publiée en « retenu » par erreur serait ré-exécutée à chaque reconnexion : d'où le filtre `e->retain` ; pour l'effacer côté broker, publier un message vide retenu sur `cmd`. `cJSON_Parse()` (sans `WithLength`) lirait au-delà du tampon. `valuedouble` est un `double` : refuser 60.5 ou −1 avant la conversion en entier. `status` ne doit pas envoyer de commande AT : il lit des valeurs mises à jour par `cloud_task` (F14). Ne pas écrire en NVS si la valeur ne change pas (usure inutile).
 
 **Logs.** I : `cmd: interval -> ok`. W : JSON invalide (contenu affiché), commande retenue, message trop long, intervalle stocké invalide.
@@ -2863,6 +2878,14 @@ void app_status_json(cJSON *r)
 ```
 
 `diag_reset_str()` est le `reset_str()` de F1 rendu public ; `gps_last_fix_age_s()` mémorise `esp_timer_get_time()` à chaque fix valide dans `gps_read()`. Le `on_command()` de F13 appelle `app_status_json(rep)`.
+
+**Mise en œuvre retenue (écarts avec le code ci-dessus).**
+- `supervision_tick()` vit dans `main/supervision.c` et est appelée chaque seconde par la boucle de `main`, à côté de `cellular_supervise()`, pas par `cloud_task` : la lecture du signal passe par le canal AT (bloquant jusqu'à 2 s), et une récupération du modem peut bloquer ≈ 45 s ; `main` n'est pas inscrite au TWDT. `cloud` reste ainsi sans dépendance vers `cellular`. Relance MQTT par `cloud_restart()`.
+- Seuils dans `app_config.h` : `HEAP_CRIT_WAIT_S` (600), `MQTT_RESTART_AFTER_S` (900), `HEALTH_PERIOD_S` (300), `SIGNAL_PERIOD_S` (60) ; à abaisser provisoirement pour F14-T4 et F14-T5.
+- Ligne de santé : `I sup: santé up=…s ip=1 mqtt=1 rssi=-71 fix=3s int=300s q=0 sent=… lost=… fail=… rows=… nofix=… mq=connexions/déconnexions ppp=… hw=…`, suivie de `[santé] RAM interne …`.
+- `status` : `rssi` (cache, absent avant la première lecture), `fix_age_s`, `failed`, `mqtt_restarts` en plus des champs de F13.
+- F14-T1 : option `CONFIG_APP_F14_WDT_TEST` (boucle infinie dans `scan_task` après 3 sessions). F14-T2 : l'option `CONFIG_APP_F1_RESET_TEST` fournit déjà l'`abort()`.
+- `tools/analyse_log.py` : démarrages, sessions faites / envoyées, lignes E regroupées, minimum de RAM (lignes `session` et `santé`).
 
 **Script d'analyse du test de 24 h** — `tools/analyse_log.py` (sur le PC)
 

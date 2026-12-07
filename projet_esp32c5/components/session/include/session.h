@@ -12,7 +12,8 @@ esp_err_t session_start(void);
 void session_request_now(void);
 
 // Intervalle entre débuts de session : 0 (continu) ou 60..3600 s ; s'applique sans attendre la fin
-// de l'attente en cours. ESP_ERR_INVALID_ARG sinon.
+// de l'attente en cours. ESP_ERR_INVALID_ARG sinon. Sauvegardé en NVS par scan_task (F13-03), relu par
+// session_start(). Sans attente ni écriture flash : appelable depuis le handler de commandes.
 esp_err_t session_set_interval(uint32_t s);
 
 uint32_t session_get_interval(void);

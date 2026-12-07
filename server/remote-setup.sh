@@ -18,12 +18,21 @@ sudo systemctl disable --now mosquitto 2>/dev/null || true   # mosquitto de l'h�
 
 chmod 600 mqtt/passwd mqtt/acl secrets.env
 
-sudo docker rm -f wardrive-mosquitto >/dev/null 2>&1 || true
-sudo docker run -d --name wardrive-mosquitto \
-    --network host --restart unless-stopped \
-    --user "$(id -u):$(id -g)" \
-    -v "$PWD/mqtt:/mosquitto/config:ro" -w /mosquitto/config \
-    eclipse-mosquitto:2
+# Broker recréé seulement si sa configuration a changé : le recréer coupe le module (reconnexion,
+# messages en vol renvoyés). Un redéploiement du site seul ne touche donc pas au broker.
+MQTT_SUM=$(cat mqtt/mosquitto.conf mqtt/acl mqtt/passwd | sha256sum | cut -d' ' -f1)
+if sudo docker ps -q -f name=^wardrive-mosquitto$ | grep -q . && [ "$(cat .mqtt.sum 2>/dev/null)" = "$MQTT_SUM" ]; then
+    echo "Broker inchangé : laissé en marche."
+else
+    sudo docker rm -f wardrive-mosquitto >/dev/null 2>&1 || true
+    sudo docker run -d --name wardrive-mosquitto \
+        --network host --restart unless-stopped \
+        --user "$(id -u):$(id -g)" \
+        -v "$PWD/mqtt:/mosquitto/config:ro" -w /mosquitto/config \
+        eclipse-mosquitto:2
+    echo "$MQTT_SUM" > .mqtt.sum
+    echo "Broker (re)créé."
+fi
 
 sudo docker build -t wardrive-web web/
 sudo docker rm -f wardrive-web >/dev/null 2>&1 || true

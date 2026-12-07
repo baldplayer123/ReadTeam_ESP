@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_system.h"     // esp_reset_reason_t
 #include "app_config.h"   // DIAG_ERR_LINES, DIAG_ERR_LINE_LEN, HEAP_ALERT_BYTES
 
 // --- F1 : identification du firmware et journal des erreurs récentes ---
@@ -9,6 +10,9 @@
 // Incrémente et renvoie le numéro de démarrage gardé en NVS (0 si NVS indisponible).
 // nvs_flash_init() doit avoir été appelé avant.
 uint32_t diag_boot_count_increment(void);
+
+// Nom court d'une cause de reset ("POWERON", "PANIC", "TASK_WDT"…), pour les logs et l'état (F13/F14).
+const char *diag_reset_str(esp_reset_reason_t r);
 
 // Logue nom, version, date de build, version d'IDF, révision de puce, cause du reset, n° de démarrage.
 void diag_print_boot_info(uint32_t boot);

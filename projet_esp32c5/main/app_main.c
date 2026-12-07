@@ -22,6 +22,10 @@
 #include "scanners.h"
 #include "session.h"
 #include "cloud.h"
+#include "wigle.h"
+#include "civil_time.h"
+#include "cJSON.h"
+#include "status.h"
 #include "esp_wifi_types.h"   // WIFI_AUTH_* / WIFI_CIPHER_TYPE_* (selftest F8)
 
 static const char *TAG = "main";
@@ -297,6 +301,95 @@ static void selftest_f9(void)
         ESP_LOGE(TAG, "selftest F9 ÉCHEC (AD %d, tronquée %d, adresse %d, fusion %d, ignoré %d, remplacé %d)",
                  parse, tr, kind, dedup, weak, repl);
     }
+}
+#endif
+
+#if CONFIG_APP_SELFTEST
+// F12 : lignes WiGLE (F12-T1, F12-T2) et découpage en messages (F12-T3).
+static void selftest_f12(void)
+{
+    static const char hdr[] = "WigleWifi-1.6,appRelease=test\nMAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,"
+                              "CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n";
+    scan_session_t *s = heap_caps_calloc(1, sizeof *s, MALLOC_CAP_SPIRAM);
+    char *buf = heap_caps_malloc(MSG_MAX_BYTES, MALLOC_CAP_SPIRAM);
+    if (s == NULL || buf == NULL) {
+        ESP_LOGE(TAG, "selftest F12 : pas de mémoire");
+        free(s);
+        free(buf);
+        return;
+    }
+    wigle_init(hdr);                                 // remplacé par le vrai en-tête dans cloud_start()
+
+    // F12-T1 : deux positions (t = 0 s et 20 s), Wi-Fi vu à 17 s -> position de t = 20 s, 12:33:17.
+    int64_t t20 = civil_to_unix(2026, 12, 7, 12, 33, 20);
+    s->fix[0] = (gps_position_t){.valid = true, .lat = 48.8566, .lon = 2.3522, .alt_m = 35, .hdop = 0.9f,
+                                 .utc = t20 - 20};
+    s->fix[1] = (gps_position_t){.valid = true, .lat = 48.857, .lon = 2.353, .alt_m = 36, .utc = t20};
+    s->fix_t_off[0] = 0;
+    s->fix_t_off[1] = 20;
+    wifi_obs_t w = {.bssid = {0xa4, 0x2b, 0xb0, 0x11, 0x22, 0x33}, .ssid = "Caf\xc3\xa9, \"libre\"", .rssi = -67,
+                    .channel = 149, .auth = WIFI_AUTH_WPA2_PSK, .pairwise = WIFI_CIPHER_TYPE_CCMP, .t_off_s = 17};
+    ble_obs_t b = {.addr = {0xd0, 0x03, 0xdf, 0xc1, 0xed, 0xad}, .name = "Galaxy Buds", .rssi = -77,
+                   .mfgr_id = 117, .t_off_s = 5};
+    char row[320];
+    wigle_wifi_row(row, sizeof row, s, &w);
+    bool t1w = strcmp(row, "a4:2b:b0:11:22:33,\"Caf\xc3\xa9, \"\"libre\"\"\",[WPA2-PSK-CCMP][ESS],2026-12-07 12:33:17,"
+                           "149,5745,-67,48.8570000,2.3530000,36,10.0,,,WIFI\n") == 0;
+    if (!t1w) ESP_LOGE(TAG, "selftest F12-T1 Wi-Fi : %s", row);
+    wigle_ble_row(row, sizeof row, s, &b);           // t = 5 s -> position de t = 0, HDOP 0,9 -> 4,5 m
+    bool t1b = strcmp(row, "d0:03:df:c1:ed:ad,Galaxy Buds,Misc [LE],2026-12-07 12:33:05,0,,-77,48.8566000,"
+                           "2.3522000,35,4.5,,117,BLE\n") == 0;
+    if (!t1b) ESP_LOGE(TAG, "selftest F12-T1 BLE : %s", row);
+    s->fix[0].lat = -0.05;                           // signe des coordonnées en virgule fixe
+    s->fix[0].lon = -70.6543211;
+    b.mfgr_id = 0xFFFF;                              // fabricant absent : colonne vide
+    wigle_ble_row(row, sizeof row, s, &b);
+    bool neg = strstr(row, ",-0.0500000,-70.6543211,35,4.5,,,BLE\n") != NULL;
+    if (!neg) ESP_LOGE(TAG, "selftest F12 coordonnées négatives : %s", row);
+
+    // F12-T2 : fréquences.
+    bool t2 = wigle_freq_mhz(1) == 2412 && wigle_freq_mhz(13) == 2472 && wigle_freq_mhz(14) == 2484 &&
+              wigle_freq_mhz(36) == 5180 && wigle_freq_mhz(165) == 5825;
+
+    // F12-T3 : session pleine, SSID et noms de longueur maximale -> messages <= MSG_MAX_BYTES.
+    s->wifi_count = WIFI_MAX;
+    s->ble_count = BLE_MAX;
+    for (int i = 0; i < WIFI_MAX; i++) {
+        s->wifi[i] = w;
+        s->wifi[i].bssid[5] = (uint8_t)i;
+        memset(s->wifi[i].ssid, 'x', 32);
+        s->wifi[i].ssid[32] = '\0';
+        s->wifi[i].auth = WIFI_AUTH_WPA2_WPA3_PSK;
+        s->wifi[i].flags = OBS_WPS;
+    }
+    for (int i = 0; i < BLE_MAX; i++) {
+        s->ble[i] = b;
+        s->ble[i].addr[5] = (uint8_t)i;
+        memset(s->ble[i].name, 'y', 31);
+        s->ble[i].name[31] = '\0';
+    }
+    int wi = 0, bi = 0, skipped = 0, parts = 0, rows = 0, len;
+    bool sizes = true;
+    while ((len = wigle_chunk(s, &wi, &bi, buf, MSG_MAX_BYTES, &skipped)) > 0) {
+        parts++;
+        sizes = sizes && len < MSG_MAX_BYTES && strncmp(buf, hdr, sizeof hdr - 1) == 0;
+        for (int k = 0; k < len; k++) rows += buf[k] == '\n';
+        rows -= 2;
+    }
+    bool t3a = sizes && rows == WIFI_MAX + BLE_MAX && skipped == 0;
+    for (int i = 0; i < 3; i++) s->fix[i].valid = false;      // aucune position : aucune ligne
+    wi = bi = skipped = 0;
+    bool t3b = wigle_chunk(s, &wi, &bi, buf, MSG_MAX_BYTES, &skipped) == 0 && skipped == WIFI_MAX + BLE_MAX;
+
+    if (t1w && t1b && neg && t2 && t3a && t3b) {
+        ESP_LOGI(TAG, "selftest F12 OK : lignes WiGLE, fréquences, session pleine en %d messages de <= %d o "
+                 "(%d lignes), sans position : %d nofix", parts, MSG_MAX_BYTES, rows, WIFI_MAX + BLE_MAX);
+    } else {
+        ESP_LOGE(TAG, "selftest F12 ÉCHEC (T1 Wi-Fi %d, T1 BLE %d, négatif %d, T2 %d, T3 %d (%d messages, %d lignes, "
+                 "tailles %d), T3 sans position %d)", t1w, t1b, neg, t2, t3a, parts, rows, sizes, t3b);
+    }
+    free(s);
+    free(buf);
 }
 #endif
 
@@ -658,6 +751,34 @@ static void f1_reset_test(void)
 }
 #endif
 
+// F13 : commandes reçues par MQTT. Tourne dans la tâche MQTT : actions instantanées seulement.
+static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
+{
+    if (strcmp(cmd, "scan") == 0) {
+        session_request_now();
+        return ESP_OK;
+    }
+    if (strcmp(cmd, "interval") == 0) {
+        const cJSON *s = cJSON_GetObjectItemCaseSensitive(req, "s");
+        // Entier exact seulement : 60.5, -1, "60" refusés (F13-T2).
+        if (!cJSON_IsNumber(s) || s->valuedouble < 0 || s->valuedouble > 3600 ||
+            s->valuedouble != (double)(uint32_t)s->valuedouble) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t err = session_set_interval((uint32_t)s->valuedouble);
+        if (err != ESP_OK) {
+            return err;
+        }
+        cJSON_AddNumberToObject(rep, "s", session_get_interval());
+        return ESP_OK;
+    }
+    if (strcmp(cmd, "status") == 0) {
+        app_status_json(rep);
+        return ESP_OK;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
 void app_main(void)
 {
     setenv("TZ", "UTC0", 1);                        // F6-04 : tout en UTC (gmtime/localtime identiques)
@@ -665,7 +786,8 @@ void app_main(void)
     diag_log_capture_start();                       // F1-05, avant tout autre log applicatif
     diag_init();                                    // F2-05 : allocations échouées journalisées
     nvs_init();
-    diag_print_boot_info(diag_boot_count_increment());
+    g_boot_count = diag_boot_count_increment();
+    diag_print_boot_info(g_boot_count);
     apply_debug_tags();
 
 #if CONFIG_APP_SELFTEST
@@ -676,6 +798,7 @@ void app_main(void)
     selftest_f7();
     selftest_f8();
     selftest_f9();
+    selftest_f12();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif
@@ -718,6 +841,7 @@ void app_main(void)
     }
 
     // F11 : client MQTT. Démarré même sans IP : il échoue puis réessaie seul toutes les 10 s.
+    cloud_set_command_handler(on_command);          // F13 : avant la première connexion
     if (cloud_start() != ESP_OK) {
         ESP_LOGE(TAG, "client MQTT non démarré");
     }
@@ -749,12 +873,13 @@ void app_main(void)
     }
 
 #if !CONFIG_APP_F8_SCAN_LOOP && !CONFIG_APP_F9_SCAN_LOOP    // les tests F8/F9 occupent déjà la radio
-#if CONFIG_APP_SESSION_INTERVAL_S >= 0
-    session_set_interval(CONFIG_APP_SESSION_INTERVAL_S);
-#endif
-    if (session_start() != ESP_OK) {                // F10
+    if (session_start() != ESP_OK) {                // F10 ; relit l'intervalle sauvegardé (F13-03)
         ESP_LOGE(TAG, "scan_task non créée");
     }
+#if CONFIG_APP_SESSION_INTERVAL_S >= 0
+    // Après session_start() : sinon l'intervalle sauvegardé l'écraserait. Sauvegardé comme une commande.
+    session_set_interval(CONFIG_APP_SESSION_INTERVAL_S);
+#endif
 #endif
 
     diag_print_mem("boot");                         // F2-01
@@ -762,7 +887,8 @@ void app_main(void)
     diag_print_tasks();                             // F2-04 (debug)
     ESP_LOGI(TAG, "démarrage terminé");
 
-    // Provisoire jusqu'à cloud_task (F12) : supervision de la liaison chaque seconde (F4).
+    // Supervision de la liaison chaque seconde (F4). Reste ici (main n'est pas surveillée par le watchdog) :
+    // une récupération du modem peut bloquer ~45 s, plus que le TWDT de cloud_task (30 s). Voir F14.
     uint32_t last_reconnects = 0, last_hw_resets = 0;
 #if CONFIG_APP_F5_AT_STRESS
     int64_t f5t2_at = esp_timer_get_time() + ((int64_t)CONFIG_APP_F5_AT_STRESS_S + 10) * 1000000;
@@ -798,6 +924,7 @@ void app_main(void)
         }
 #endif
         cellular_supervise();
+        supervision_tick();                         // F14 : santé, signal, RAM, relance MQTT
         uint32_t rc, hw;
         cellular_get_stats(&rc, &hw);
         if (rc != last_reconnects || hw != last_hw_resets) {

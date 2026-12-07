@@ -15,6 +15,13 @@ static bool     s_on;               // allumage envoyé et accepté
 static int64_t  s_on_us;            // instant de l'allumage (esp_timer)
 static uint32_t s_hw_resets_at_on;  // redémarrages du modem au moment de l'allumage
 static bool     s_first_fix;        // premier fix depuis l'allumage déjà journalisé
+static volatile int64_t s_last_fix_us;   // instant du dernier fix valide (0 : jamais), pour status (F14)
+
+int gps_last_fix_age_s(void)
+{
+    int64_t t = s_last_fix_us;
+    return t == 0 ? -1 : (int)((esp_timer_get_time() - t) / 1000000);
+}
 
 static uint32_t modem_hw_resets(void)
 {
@@ -93,6 +100,7 @@ esp_err_t gps_read(gps_position_t *pos, int wait_s)
                 ESP_LOGW(TAG, "réponse illisible \"%s\"", r);
             } else if (pos->valid) {
                 int64_t now = esp_timer_get_time();
+                s_last_fix_us = now;
                 if (!s_first_fix) {
                     s_first_fix = true;
                     ESP_LOGI(TAG, "premier fix %lld s après l'allumage du GNSS (%lld s après le démarrage) : \"%s\"",

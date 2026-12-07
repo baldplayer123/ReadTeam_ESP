@@ -25,11 +25,14 @@ CREATE TABLE IF NOT EXISTS nets (
     mac TEXT, type TEXT, ssid TEXT, auth TEXT, channel INTEGER, freq INTEGER, mfgr INTEGER,
     best_rssi INTEGER, lat REAL, lon REAL, first_seen TEXT, last_seen TEXT, seen INTEGER,
     last_device TEXT, updated_at REAL, PRIMARY KEY (mac, type));
-CREATE TABLE IF NOT EXISTS cmds (rid INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, payload TEXT, sent_at REAL);
+CREATE TABLE IF NOT EXISTS cmds (rid INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, payload TEXT, sent_at REAL,
+    auto INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS acks (n INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, rid INTEGER,
     payload TEXT, received_at REAL);
 CREATE INDEX IF NOT EXISTS nets_updated ON nets (updated_at);
 """)
+if "auto" not in [r[1] for r in _db.execute("PRAGMA table_info(cmds)")]:      # base créée avant la colonne
+    _db.execute("ALTER TABLE cmds ADD COLUMN auto INTEGER DEFAULT 0")
 
 
 def _rows(sql, args=()):
@@ -88,10 +91,10 @@ def add_observations(device, rows):
     return new
 
 
-def new_cmd(device, payload):
+def new_cmd(device, payload, auto=False):
     with _lock, _db:
-        cur = _db.execute("INSERT INTO cmds (device, payload, sent_at) VALUES (?, ?, ?)",
-                          (device, json.dumps(payload), time.time()))
+        cur = _db.execute("INSERT INTO cmds (device, payload, sent_at, auto) VALUES (?, ?, ?, ?)",
+                          (device, json.dumps(payload), time.time(), int(auto)))
         return cur.lastrowid
 
 
@@ -149,7 +152,9 @@ def networks(kind=None, q=None, sort="last", limit=200, since=None):
 
 
 def acks(after=0, limit=50):
-    out = _rows("SELECT * FROM acks WHERE n > ? ORDER BY n DESC LIMIT ?", (after, limit))
+    """Réponses, sans celles des demandes d'état automatiques (elles ne servent qu'à la fiche du module)."""
+    out = _rows("SELECT a.* FROM acks a LEFT JOIN cmds c ON c.rid = a.rid "
+                "WHERE a.n > ? AND COALESCE(c.auto, 0) = 0 ORDER BY a.n DESC LIMIT ?", (after, limit))
     for r in out:
         r["payload"] = json.loads(r["payload"])
     return out

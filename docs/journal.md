@@ -210,3 +210,46 @@ Broker : Mosquitto du dossier `server/` sur le VPS (port 1883, **sans TLS**, mot
 | F11-05 | partiel | Chemin d'erreur non encore provoqué (mauvais mot de passe → code 5 attendu) |
 
 **RAM interne.** Minimum après démarrage complet : 69 204 o (F10 : ≈ 68 000 o), puis 65 780 o après la première session (F10 : ≈ 67 900 o) : MQTT ne coûte pratiquement rien en RAM interne grâce à la PSRAM (seul le TCB de la tâche et les sockets lwIP restent en interne). À surveiller sur plusieurs sessions (le minimum doit se stabiliser). Pile `mqtt_task` : 5 056 o jamais utilisés sur 6 144 (en PSRAM).
+
+## F12 — Export WiGLE CSV et file hors ligne (2026-12-07)
+
+File de 30 sessions (+ 1 en écriture) en PSRAM dans `cloud/queue.c`, envoi par `cloud_task` (messages WiGLE ≤ 4 Ko, PUBACK attendu pour chacun, reprise par curseurs, résumé JSON en dernier). Réception : tableau de bord `server/` (doublons éliminés par adresse + heure).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build | OK | Sans avertissement |
+| F12-T1 à T3 (`selftest_f12`) | à confirmer | Ligne `selftest F12` hors de la capture |
+| Envoi d'une session | OK | #33 : 40 Wi-Fi + 62 BLE = 102 lignes WiGLE en 3 messages, 0 sans position, 1 524 ms après la fin de la session ; reçue par le serveur |
+| F12-T5 / F12-T7 | reporté | Antenne retirée (file, reprise au message N) : non fait, accepté pour l'instant |
+| Réception serveur | OK | Toutes les sessions reçues par le tableau de bord ; export WiGLE CSV correct (vérifié par l'utilisateur) |
+| Intervalle 20 s | refusé (normal) | `intervalle 20 s refusé (0 ou 60..3600)` : `CONFIG_APP_SESSION_INTERVAL_S` doit valoir 0 (continu) ou 60..3600 ; la valeur par défaut de 300 s est gardée |
+
+**RAM interne.** Minimum au démarrage 64 284 o (F11 : 69 204 o), après la première session 60 868 o (F11 : 65 780 o) : ≈ 4,9 Ko de plus, soit la pile de `cloud_task` (4 Ko, en RAM interne) + TCB, mutex et cJSON. Le pool (≈ 335 Ko) et le tampon de message (4 Ko) sont en PSRAM. Piste si besoin : pile de `cloud_task` en PSRAM (`xTaskCreateWithCaps`), possible tant qu'elle n'écrit pas en flash.
+
+Le « 1 redémarrage du modem » au démarrage est attendu après un reflash : l'ESP32 redémarre seule, le modem reste en CMUX/PPP et ne répond plus à `AT` ; `modem_sync()` le redémarre par sa broche PWR et le compte (F4-06).
+
+## F13 — Commandes à distance et réglages persistants (2026-12-07)
+
+Commandes `scan`, `interval`, `status` sur `ecole/<id>/cmd`, réponse sur `ack` ; intervalle sauvegardé en NVS par `scan_task`. Le serveur demande `status` à chaque `online` puis toutes les 60 s (fiche du module ; réponses automatiques masquées dans l'onglet Commandes).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build | OK | Sans avertissement ; selftests F1 à F12 OK (F12 : 192 lignes en 7 messages ≤ 4 096 o avec SSID et noms de longueur max) |
+| F13-03 (premier démarrage) | OK | `aucun réglage sauvegardé : intervalle par défaut 300 s` |
+| F13-T1 `status` | OK | Réponse avec `rid` recopié, `ok:true`, champs complets ; fiche du site remplie |
+| F13-T1 `scan` / `interval` | reporté | |
+| F13-T2 (JSON invalides, bornes) | reporté | |
+| F13-T3 (intervalle après coupure) | reporté | |
+
+`mqtt_conn` = 3 en 245 s : reconnexions dues au redéploiement du serveur, qui recréait le conteneur Mosquitto. `remote-setup.sh` ne recrée plus le broker que si `mosquitto.conf`, `acl` ou `passwd` ont changé.
+
+## F14 — Supervision (2026-12-07)
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build | OK | Sans avertissement |
+| F14-T3 `status` | OK | `rssi` -73 (cache, lu par la supervision), `fix_age_s` -1 avant le premier fix, `failed`, `mqtt_restarts` ; fiche du site complète |
+| F14-03 (ligne de santé) | à confirmer | Première ligne `sup: santé` attendue 5 min après le démarrage |
+| F14-T1, T2, T4, T5, T6, T7 | reporté | Watchdog, core dump, RAM critique, relance MQTT, endurance 24 h : plus tard (décision de l'utilisateur) |
+
+Un core dump ancien est présent en flash (« Found core dump 11456 bytes ») : à lire avec `idf.py coredump-info` avant qu'un nouveau plantage ne l'écrase.

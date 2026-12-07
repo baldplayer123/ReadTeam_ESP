@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import threading
 
 import paho.mqtt.client as mqtt
 
@@ -10,7 +11,9 @@ import wigle
 
 log = logging.getLogger("bridge")
 PREFIX = "ecole"
+STATUS_POLL_S = int(os.environ.get("STATUS_POLL_S", "60"))   # 0 : pas de demande automatique d'état
 _client = None
+_stop = threading.Event()
 connected = False
 
 
@@ -38,7 +41,10 @@ def _on_message(client, userdata, msg):
     device, kind = parts[1], parts[2]
     try:
         if kind == "status":
-            db.set_status(device, msg.payload.decode("utf-8", errors="replace").strip() or "?")
+            st = msg.payload.decode("utf-8", errors="replace").strip() or "?"
+            db.set_status(device, st)
+            if st == "online" and STATUS_POLL_S:
+                _send(device, {"cmd": "status"}, auto=True)          # remplit la fiche du module
         elif kind == "wigle":
             rows = wigle.parse(msg.payload)
             new = db.add_observations(device, rows)
@@ -53,6 +59,19 @@ def _on_message(client, userdata, msg):
         log.warning("%s : message %s illisible (%s)", device, kind, e)
 
 
+def _poll():
+    """Demande l'état des modules en ligne toutes les STATUS_POLL_S secondes (≈ 600 o par réponse)."""
+    while not _stop.wait(STATUS_POLL_S):
+        if not connected:
+            continue
+        for d in db.devices():
+            if d["status"] == "online":
+                try:
+                    _send(d["id"], {"cmd": "status"}, auto=True)
+                except RuntimeError as e:
+                    log.warning("%s : demande d'état impossible (%s)", d["id"], e)
+
+
 def start():
     global _client
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="wardrive-server")
@@ -62,17 +81,24 @@ def start():
     c.connect_async(os.environ.get("MQTT_HOST", "127.0.0.1"), int(os.environ.get("MQTT_PORT", "1883")), keepalive=60)
     c.loop_start()
     _client = c
+    if STATUS_POLL_S:
+        threading.Thread(target=_poll, name="status-poll", daemon=True).start()
 
 
 def stop():
+    _stop.set()
     if _client:
         _client.loop_stop()
         _client.disconnect()
 
 
 def send_command(device, payload):
-    """Publie {"cmd":…, "rid":n} ; retourne rid. Le résultat arrive plus tard sur ack."""
-    rid = db.new_cmd(device, payload)
+    """Commande de l'utilisateur : publie {"cmd":…, "rid":n} ; retourne rid. Résultat plus tard sur ack."""
+    return _send(device, payload, auto=False)
+
+
+def _send(device, payload, auto):
+    rid = db.new_cmd(device, payload, auto)
     body = dict(payload, rid=rid)
     info = _client.publish(f"{PREFIX}/{device}/cmd", json.dumps(body), qos=1)
     if info.rc != mqtt.MQTT_ERR_SUCCESS:

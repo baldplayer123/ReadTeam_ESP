@@ -48,7 +48,10 @@ async function refreshSummary() {
     const extra = d.state ? `
       <dt>Firmware</dt><dd>${esc(st.fw)} · démarrage ${esc(st.boots)} (${esc(st.reset)})</dd>
       <dt>RAM</dt><dd>${Math.round((st.heap || 0) / 1024)} Ko libres, min ${Math.round((st.heap_min || 0) / 1024)} Ko</dd>
-      <dt>Signal</dt><dd>${esc(st.rssi)} dBm · intervalle ${esc(st.interval)} s · file ${esc(st.queue)}</dd>
+      <dt>Liaison</dt><dd>IP ${st.ip ? "✔" : "✘"} · MQTT ${st.mqtt ? "✔" : "✘"}${st.rssi != null ? ` · ${esc(st.rssi)} dBm` : ""}</dd>
+      <dt>GNSS</dt><dd>${st.fix_age_s == null ? "?" : st.fix_age_s < 0 ? "jamais de position" : "dernière position " + ago(Date.now() / 1000 - st.fix_age_s)}</dd>
+      <dt>Sessions</dt><dd>intervalle ${st.interval === 0 ? "continu" : esc(st.interval) + " s"} · file ${esc(st.queue)} · envoyées ${esc(st.sent)}${st.dropped ? ` · perdues ${esc(st.dropped)}` : ""}</dd>
+      <dt>En marche</dt><dd>${Math.floor((st.up_s || 0) / 3600)} h ${Math.floor((st.up_s || 0) % 3600 / 60)} min</dd>
       <dt>État lu</dt><dd>${ago(d.state_at)}</dd>` : "";
     const ls = d.last_session;
     return `<div class="device"><h3><span class="dot ${online ? "ok" : "bad"}"></span>${esc(d.id)}
