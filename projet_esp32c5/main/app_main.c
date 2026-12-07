@@ -161,4 +161,19 @@ void app_main(void)
     diag_print_stack("main", NULL);                 // F2-02 (scan_task / cloud_task à partir de F10 / F11)
     diag_print_tasks();                             // F2-04 (debug)
     ESP_LOGI(TAG, "démarrage terminé");
+
+    // Provisoire jusqu'à cloud_task (F11) : supervision de la liaison chaque seconde (F4).
+    uint32_t last_reconnects = 0, last_hw_resets = 0;
+    for (;;) {
+        cellular_supervise();
+        uint32_t rc, hw;
+        cellular_get_stats(&rc, &hw);
+        if (rc != last_reconnects || hw != last_hw_resets) {
+            ESP_LOGI(TAG, "liaison : %" PRIu32 " relance(s) PPP, %" PRIu32 " redémarrage(s) du modem", rc, hw);
+            diag_print_mem("après récupération");   // F4-T4 : le minimum doit rester stable
+            last_reconnects = rc;
+            last_hw_resets = hw;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
 }

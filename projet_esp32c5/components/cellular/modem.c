@@ -13,6 +13,7 @@
 #include "nvs.h"
 #include "app_config.h"
 #include "cellular.h"
+#include "cellular_priv.h"
 
 #ifndef SIM_PIN
 #error "SIM_PIN manquant dans secrets.h (voir secrets.h.example)"
@@ -51,7 +52,12 @@ static void on_ppp_status(void *arg, esp_event_base_t base, int32_t id, void *da
     (void)base;
     (void)data;
     if (id > NETIF_PPP_ERRORNONE && id < NETIF_PP_PHASE_OFFSET) {
-        ESP_LOGW(TAG, "PPP : erreur %d", (int)id);    // ex. 7 = authentification, 9 = pair muet (APN ?)
+        // Ex. 9 = pair muet (écho LCP sans réponse : modem éteint, couverture perdue), 7 = authentification.
+        // Dans ce cas ESP-IDF n'émet pas IP_EVENT_PPP_LOST_IP : c'est ici que la liaison est déclarée perdue,
+        // sinon cellular_supervise() croirait l'IP toujours là (F4).
+        bool had_ip = (xEventGroupGetBits(s_eg) & BIT_IP) != 0;
+        xEventGroupClearBits(s_eg, BIT_IP);
+        ESP_LOGW(TAG, "PPP : erreur %d%s", (int)id, had_ip ? ", liaison perdue" : "");
     } else {
         ESP_LOGD(TAG, "PPP : état %d", (int)id);
     }
@@ -61,7 +67,7 @@ static void on_ppp_status(void *arg, esp_event_base_t base, int32_t id, void *da
 // Synchronisation AT, avec sortie d'un CMUX resté actif après un reset de l'ESP32 seul
 // ---------------------------------------------------------------------------
 
-static esp_err_t sync_at(int tries)
+esp_err_t cellular_sync_at(int tries)
 {
     esp_err_t err = ESP_FAIL;
     for (int i = 0; i < tries && err != ESP_OK; i++) {
@@ -95,32 +101,35 @@ static void pwrkey_pulse(uint32_t ms)
 
 // Appui long (extinction, ou allumage s'il était éteint), pause, appui court (allumage,
 // ignoré s'il est déjà allumé) : le modem repart en mode commande quel que soit son état.
-static void modem_power_cycle(void)
+void cellular_power_cycle(void)
 {
     ESP_LOGW(TAG, "cycle d'alimentation du modem (PWR sur GPIO%d)", MODEM_PWRKEY);
-    // Modem éteint : sa ligne TX tombe à 0 V, l'UART voit des « Rx Break » en rafale (sans danger).
-    esp_log_level_set("uart_terminal", ESP_LOG_ERROR);
     pwrkey_pulse(MODEM_PWRKEY_OFF_MS);
     vTaskDelay(pdMS_TO_TICKS(MODEM_OFF_WAIT_MS));
     pwrkey_pulse(MODEM_PWRKEY_ON_MS);
 }
 #endif
 
+// Attend que le modem rallumé réponde.
+esp_err_t cellular_sync_after_power_cycle(void)
+{
+    return cellular_sync_at(MODEM_BOOT_WAIT_S);
+}
+
 // Le modem peut être resté en CMUX / PPP après un reset de l'ESP32 seul (reflash) :
 // sans réponse à AT, on le redémarre par sa broche PWR plutôt que de tenter une sortie logicielle.
 static esp_err_t modem_sync(void)
 {
-    if (sync_at(3) == ESP_OK) {
+    if (cellular_sync_at(3) == ESP_OK) {
         return ESP_OK;
     }
 #if MODEM_PWRKEY >= 0
     ESP_LOGW(TAG, "pas de réponse à AT (CMUX/PPP resté actif ou modem éteint)");
-    modem_power_cycle();
-    esp_err_t err = sync_at(MODEM_BOOT_WAIT_S);
-    esp_log_level_set("uart_terminal", ESP_LOG_INFO);   // niveau par défaut une fois le modem relancé
-    return err;
+    cellular_power_cycle();
+    cellular_count_hw_reset();
+    return cellular_sync_after_power_cycle();
 #else
-    return sync_at(MODEM_SYNC_TRIES);
+    return cellular_sync_at(MODEM_SYNC_TRIES);
 #endif
 }
 
@@ -224,7 +233,7 @@ static esp_err_t sim_unlock(void)
 // Enregistrement réseau (LTE) : +CEREG: <n>,<stat> ; stat 1 = domicile, 5 = itinérance
 // ---------------------------------------------------------------------------
 
-static esp_err_t wait_registered(int timeout_s)
+esp_err_t cellular_wait_registered(int timeout_s, bool log_errors)
 {
     char r[ESP_MODEM_C_API_STR_BUF_SIZE];
     int stat = -1;
@@ -239,18 +248,22 @@ static esp_err_t wait_registered(int timeout_s)
                     return ESP_OK;
                 }
                 if (stat == 3) {
-                    ESP_LOGE(TAG, "enregistrement refusé par le réseau (CEREG stat 3)");
+                    if (log_errors) {
+                        ESP_LOGE(TAG, "enregistrement refusé par le réseau (CEREG stat 3)");
+                    }
                     return ESP_ERR_INVALID_STATE;
                 }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
-    ESP_LOGE(TAG, "pas d'enregistrement réseau en %d s (dernier état CEREG %d)", timeout_s, stat);
+    if (log_errors) {
+        ESP_LOGE(TAG, "pas d'enregistrement réseau en %d s (dernier état CEREG %d)", timeout_s, stat);
+    }
     return ESP_ERR_TIMEOUT;
 }
 
-static void log_signal_and_operator(void)
+void cellular_log_signal(void)
 {
     int rssi = 99, ber = 99;
     if (esp_modem_get_signal_quality(s_dce, &rssi, &ber) == ESP_OK) {
@@ -304,14 +317,25 @@ esp_err_t cellular_start(void)
     esp_modem_dce_config_t dce = ESP_MODEM_DCE_DEFAULT_CONFIG(MODEM_APN);
     s_dce = esp_modem_new_dev(MODEM_DEVICE, &dte, &dce, s_ppp);
     ESP_RETURN_ON_FALSE(s_dce, ESP_FAIL, TAG, "esp_modem_new_dev");
+
+    // Modem éteint ou débranché : sa ligne TX tombe à 0 V et esp_modem émet des centaines de
+    // W par seconde (« Rx Break », « Restarting CMUX state machine »). Sans danger mais noie
+    // la console et la ralentit : on ne garde que leurs erreurs. La panne est suivie par nos logs.
+    esp_log_level_set("uart_terminal", ESP_LOG_ERROR);
+    esp_log_level_set("CMUX", ESP_LOG_ERROR);
     ESP_LOGI(TAG, "UART%d TX=GPIO%d RX=GPIO%d %d bauds, APN \"%s\"", MODEM_UART, MODEM_TX, MODEM_RX, MODEM_BAUD, MODEM_APN);
 
-    ESP_RETURN_ON_ERROR(modem_sync(), TAG, "le modem ne répond pas à AT (alimentation, câblage TX/RX ?)");
+    return cellular_bring_up(modem_sync, MODEM_REG_TIMEOUT_S);
+}
+
+esp_err_t cellular_bring_up(esp_err_t (*sync)(void), int reg_timeout_s)
+{
+    ESP_RETURN_ON_ERROR(sync(), TAG, "le modem ne répond pas à AT (alimentation, câblage TX/RX ?)");
     ESP_LOGI(TAG, "modem répond à AT");
 
     ESP_RETURN_ON_ERROR(sim_unlock(), TAG, "SIM");
-    log_signal_and_operator();
-    ESP_RETURN_ON_ERROR(wait_registered(MODEM_REG_TIMEOUT_S), TAG, "enregistrement");
+    cellular_log_signal();
+    ESP_RETURN_ON_ERROR(cellular_wait_registered(reg_timeout_s, true), TAG, "enregistrement");
 
     if (MODEM_HW_FLOW) {
         ESP_RETURN_ON_ERROR(esp_modem_set_flow_control(s_dce, 2, 2), TAG, "AT+IFC=2,2");
@@ -319,6 +343,11 @@ esp_err_t cellular_start(void)
     ESP_RETURN_ON_ERROR(esp_modem_set_mode(s_dce, ESP_MODEM_MODE_CMUX), TAG, "passage en CMUX");
     ESP_LOGI(TAG, "CMUX actif, PPP en cours de négociation");
     return ESP_OK;
+}
+
+esp_modem_dce_t *cellular_dce(void)
+{
+    return s_dce;
 }
 
 bool cellular_is_connected(void)

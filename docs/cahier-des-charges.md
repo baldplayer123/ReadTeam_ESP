@@ -138,6 +138,13 @@ projet_esp32c5/
 #define MODEM_REG_TIMEOUT_S  60         // attente de l'enregistrement réseau (AT+CEREG?)
 #define MODEM_IP_TIMEOUT_MS  90000      // F3-01 : IP en moins de 90 s
 
+// --- récupération de la liaison (F4) ---
+#define RECOVERY_FIRST_DELAY_S   30     // perte d'IP tolérée avant le premier essai
+#define RECOVERY_BACKOFF_MIN_S   10     // délai entre essais : 10, 20, 40… (F4-03)
+#define RECOVERY_BACKOFF_MAX_S   300    // plafond : 5 min
+#define RECOVERY_REG_WAIT_S      10     // attente de l'enregistrement pendant un essai
+#define RECOVERY_MAX_HW_RESETS   2      // redémarrages du modem sans effet avant esp_restart()
+
 // --- sessions (F10) ---
 #define SCAN_INTERVAL_S      300        // 0 = continu ; sinon 60..3600
 #define SESSION_MAX_MS       60000      // durée max d'une session (budget F10)

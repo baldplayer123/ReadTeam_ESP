@@ -81,3 +81,13 @@ Câblage : A7670E RX ← GPIO4, TX → GPIO5, sans RTS/CTS, UART1 115 200 bauds,
 | Reflash sans couper le modem | ÉCHEC puis corrigé | Détection logicielle : mode 3 (`CMUX_MANUAL`) détecté, sortie OK et AT répond, mais le nouveau passage en CMUX échoue (`cellular_start(272): passage en CMUX`). Remplacé par un cycle d'alimentation via la broche PWR du HAT câblée sur GPIO2 (actif haut) + relecture de la SIM jusqu'à 15 s après le redémarrage du modem : **OK sur deux reflashs successifs** (≈ 16 s de plus au démarrage dans ce cas) |
 
 **Mesures.** Pile de `main` : 7 132 o jamais utilisés sur 8 192 (≈ 1 Ko utilisé : réductible). Nouvelles tâches : `uart_task` (esp_modem, marge 3 200 o), `tcpip` (2 424 o), `sys_evt` (1 884 o). Le compteur CPU d'`esp_timer` reste figé à ≈ 1,18 s depuis le démarrage (88 % → 30 %) : artefact du démarrage, pas une charge réelle.
+
+## F4 — Reconnexion et récupération du modem (2026-12-07)
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Log noyé par esp_modem | corrigé | Modem débranché : ~100 W/s (`uart_terminal: Rx Break`, `CMUX: Restarting CMUX state machine`) ; ces deux TAGs passent en ERROR |
+| F4-T2 (binaire sans le correctif PPP) | OK, détection lente | Alim du HAT coupée puis rétablie (le modem ne redémarre pas seul). `ppp: Connection timeout` / `PPP : erreur 9` à 93 s, mais `IP_EVENT_PPP_LOST_IP` seulement à 201 s : la supervision n'écoutait que ce dernier. Puis essai 1 : sortie de CMUX impossible (mode 2) → état esp_modem réinitialisé → `modem muet : redémarrage matériel 1/2` → PIN, CSQ 18 (−77 dBm), enregistré, CMUX → `IP de retour après 65 s et 1 essai` ; compteur : 2 redémarrages du modem |
+| F4-T2 (avec le correctif) | OK | `erreur 9, liaison perdue` à 131 s → premier essai à 162 s → cycle PWR 1/2 (HAT encore débranché : `ESP_ERR_TIMEOUT`) → essai 2 à 218 s → cycle PWR 2/2 → PIN, CSQ 19 (−75 dBm), enregistré en 2 s, CMUX → `IP de retour après 107 s et 2 essai(s)` ; aucun redémarrage de l'ESP32 ; RAM interne minimum inchangé (235 656 o) |
+| F4-05 | OK | Modem éteint ou resté en CMUX au démarrage : cycle PWR dans `cellular_start()` (validé en F3) |
+| F4-T1 / F4-T5 | à faire | Perte de couverture modem allumé (boîte métallique) : branche « pas de couverture : on attend » puis relance CMUX + PPP ; à noter : le modem peut répondre lui-même aux échos LCP sans réseau, la panne silencieuse sera détectée par MQTT (F11) |

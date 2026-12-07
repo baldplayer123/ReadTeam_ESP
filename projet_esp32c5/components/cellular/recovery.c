@@ -1,0 +1,120 @@
+#include <inttypes.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_log.h"
+#include "cellular.h"
+#include "cellular_priv.h"
+
+// F4 : reconnexion et récupération. Escalade : relance PPP/CMUX -> redémarrage matériel du modem
+// (PWR) -> redémarrage de l'ESP32 après RECOVERY_MAX_HW_RESETS redémarrages du modem sans effet.
+// Une simple absence de couverture ne redémarre jamais l'ESP32 (F4-04).
+
+static const char *TAG = "recovery";
+
+static int64_t  s_lost_us;          // début de la perte d'IP (0 : connecté)
+static int64_t  s_next_us;          // prochain essai
+static int      s_fail;             // essais depuis la perte
+static int      s_hw_resets_seq;    // redémarrages matériels consécutifs sans retour de l'IP
+static uint32_t s_reconnects;       // relances PPP (F4-06)
+static uint32_t s_hw_resets;        // redémarrages matériels du modem (F4-06)
+
+void cellular_count_hw_reset(void)
+{
+    s_hw_resets++;
+    s_hw_resets_seq++;
+}
+
+void cellular_get_stats(uint32_t *reconnects, uint32_t *hw_resets)
+{
+    *reconnects = s_reconnects;
+    *hw_resets  = s_hw_resets;
+}
+
+// Sort de CMUX/PPP. Si le modem est muet, esp_modem ne peut pas fermer le CMUX proprement
+// et reste dans cet état : on force alors l'état « indéfini », d'où toutes les transitions repartent.
+static void leave_data_mode(esp_modem_dce_t *dce)
+{
+    esp_modem_dce_mode_t m = esp_modem_get_mode(dce);
+    if (m == ESP_MODEM_MODE_COMMAND || m == ESP_MODEM_MODE_UNDEF) {
+        return;
+    }
+    if (esp_modem_set_mode(dce, ESP_MODEM_MODE_COMMAND) != ESP_OK) {
+        ESP_LOGW(TAG, "sortie de CMUX impossible (mode %d) : état esp_modem réinitialisé", (int)m);
+        esp_modem_set_mode(dce, ESP_MODEM_MODE_UNDEF);
+    }
+}
+
+static void try_recover(esp_modem_dce_t *dce)
+{
+    leave_data_mode(dce);
+
+    if (cellular_sync_at(3) != ESP_OK) {
+#if MODEM_PWRKEY >= 0
+        if (s_hw_resets_seq >= RECOVERY_MAX_HW_RESETS) {
+            ESP_LOGE(TAG, "modem muet après %d redémarrages matériels : redémarrage de l'ESP32", s_hw_resets_seq);
+            vTaskDelay(pdMS_TO_TICKS(100));             // laisse partir la ligne de log
+            esp_restart();
+        }
+        ESP_LOGW(TAG, "modem muet : redémarrage matériel %d/%d", s_hw_resets_seq + 1, RECOVERY_MAX_HW_RESETS);
+        cellular_power_cycle();
+        cellular_count_hw_reset();
+        esp_err_t err = cellular_bring_up(cellular_sync_after_power_cycle, RECOVERY_REG_WAIT_S);
+        ESP_LOGI(TAG, "modem relancé : %s", esp_err_to_name(err));
+#else
+        ESP_LOGE(TAG, "modem muet et broche PWR non câblée : coupure d'alimentation manuelle nécessaire");
+#endif
+        return;
+    }
+
+    if (cellular_wait_registered(RECOVERY_REG_WAIT_S, false) != ESP_OK) {
+        ESP_LOGW(TAG, "modem vivant mais pas de couverture : on attend");
+        return;
+    }
+
+    esp_err_t err = esp_modem_set_mode(dce, ESP_MODEM_MODE_CMUX);
+    s_reconnects++;
+    ESP_LOGI(TAG, "relance CMUX + PPP n°%" PRIu32 " : %s", s_reconnects, esp_err_to_name(err));
+}
+
+void cellular_supervise(void)
+{
+    esp_modem_dce_t *dce = cellular_dce();
+    if (dce == NULL) {
+        return;                                     // cellular_start() n'a pas pu créer le modem
+    }
+    int64_t now = esp_timer_get_time();
+
+    if (cellular_is_connected()) {
+        if (s_lost_us != 0) {
+            ESP_LOGI(TAG, "IP de retour après %lld s et %d essai(s)", (long long)((now - s_lost_us) / 1000000), s_fail);
+        }
+        s_lost_us = 0;
+        s_fail = 0;
+        s_hw_resets_seq = 0;
+        return;
+    }
+    if (s_lost_us == 0) {
+        s_lost_us = now;
+        s_next_us = now + (int64_t)RECOVERY_FIRST_DELAY_S * 1000000;
+        ESP_LOGW(TAG, "pas d'IP : premier essai dans %d s", RECOVERY_FIRST_DELAY_S);
+        return;
+    }
+    if (now < s_next_us) {
+        return;
+    }
+
+    s_fail++;
+    ESP_LOGW(TAG, "pas d'IP depuis %lld s, essai %d", (long long)((now - s_lost_us) / 1000000), s_fail);
+    try_recover(dce);
+
+    // Délai croissant : 10, 20, 40, 80, 160, puis plafonné à RECOVERY_BACKOFF_MAX_S (F4-03).
+    int shift = s_fail < 6 ? s_fail - 1 : 5;
+    int d = RECOVERY_BACKOFF_MIN_S << shift;
+    if (d > RECOVERY_BACKOFF_MAX_S) {
+        d = RECOVERY_BACKOFF_MAX_S;
+    }
+    s_next_us = esp_timer_get_time() + (int64_t)d * 1000000;
+    ESP_LOGI(TAG, "prochain contrôle dans %d s (si pas d'IP d'ici là)", d);
+}

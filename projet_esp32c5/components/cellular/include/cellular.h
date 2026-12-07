@@ -15,3 +15,11 @@ bool cellular_is_connected(void);
 
 // Attend une IP au plus ms millisecondes ; vrai si connecté.
 bool cellular_wait_ip(uint32_t ms);
+
+// F4 : à appeler chaque seconde (cloud_task à partir de F11). Ne fait rien tant que l'IP est là ;
+// sinon relance PPP/CMUX, puis redémarre le modem, avec un délai croissant entre essais.
+// Peut bloquer plusieurs dizaines de secondes pendant un redémarrage du modem.
+void cellular_supervise(void);
+
+// Compteurs F4-06 : relances PPP et redémarrages matériels du modem depuis le démarrage.
+void cellular_get_stats(uint32_t *reconnects, uint32_t *hw_resets);
