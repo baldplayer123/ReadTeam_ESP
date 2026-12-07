@@ -65,3 +65,19 @@ Tas au démarrage (debug) : 297 Kio + 11 Kio de RAM interne, 15 Kio de RTCRAM, 8
 | F2-T1, F2-T3, F2-T5 | reporté | Nécessitent les sessions (F10) et une endurance de 2 h |
 
 **À revoir plus tard.** Au démarrage, `esp_timer` apparaît à 88 % du temps CPU : mesure prise sur 3 s de démarrage seulement, à relire quand le système tourne depuis plusieurs minutes (F10 / F14).
+
+## F3 — Liaison modem : UART, esp_modem, CMUX, PPP (2026-12-07)
+
+Câblage : A7670E RX ← GPIO4, TX → GPIO5, sans RTS/CTS, UART1 115 200 bauds, APN `free`, DCE `ESP_MODEM_DCE_GENERIC`.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement dans nos composants |
+| F3-01 / F3-05 | OK | AT → PIN envoyé et accepté (1,3 s) → CSQ 24 (−65 dBm) → opérateur `20815` (Free), AcT 7 (LTE) → enregistré (domicile) → CMUX → `PPP connecté, IP 10.31.93.1, passerelle 10.64.64.64` ; **IP en 2 500 ms** |
+| F3-02 | OK | `cellular_wait_ip()` rend la main sur l'événement `IP_EVENT_PPP_GOT_IP` |
+| F3-T5 | OK | RAM interne libre 285 703 → 271 111 o (**≈ 14,6 Ko** pour la liaison) ; minimum 253 684 → 235 796 o ; PSRAM ≈ 7,5 Ko |
+| F3-T1 | partiel | 1 démarrage sur 10 |
+| F3-T2, F3-T3, F3-T4 | reporté | Signal + DNS en boucle, SIM absente / modem éteint, APN faux |
+| Reflash sans couper le modem | ÉCHEC puis corrigé | Détection logicielle : mode 3 (`CMUX_MANUAL`) détecté, sortie OK et AT répond, mais le nouveau passage en CMUX échoue (`cellular_start(272): passage en CMUX`). Remplacé par un cycle d'alimentation via la broche PWR du HAT câblée sur GPIO2 (actif haut) + relecture de la SIM jusqu'à 15 s après le redémarrage du modem : **OK sur deux reflashs successifs** (≈ 16 s de plus au démarrage dans ce cas) |
+
+**Mesures.** Pile de `main` : 7 132 o jamais utilisés sur 8 192 (≈ 1 Ko utilisé : réductible). Nouvelles tâches : `uart_task` (esp_modem, marge 3 200 o), `tcpip` (2 424 o), `sys_evt` (1 884 o). Le compteur CPU d'`esp_timer` reste figé à ≈ 1,18 s depuis le démarrage (88 % → 30 %) : artefact du démarrage, pas une charge réelle.

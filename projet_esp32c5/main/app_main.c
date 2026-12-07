@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -9,6 +10,9 @@
 #include "esp_heap_trace.h"
 #endif
 #include "nvs_flash.h"
+#include "esp_netif.h"
+#include "esp_event.h"
+#include "app_config.h"
 #include "diag.h"
 #include "cellular.h"
 #include "gps.h"
@@ -136,9 +140,22 @@ void app_main(void)
     f1_reset_test();
 #endif
 
-    // Squelettes : chacun émet une ligne D (sert au test F1-T3).
-    ESP_ERROR_CHECK(cellular_start());
-    ESP_ERROR_CHECK(gps_init());
+    // F3 : liaison 4G. Un échec est journalisé par cellular_start() et ne bloque pas le reste.
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    diag_print_mem("avant modem");                  // F3-T5
+    uint32_t t0 = esp_log_timestamp();
+    esp_err_t err = cellular_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "liaison 4G indisponible (%s)", esp_err_to_name(err));
+    } else if (cellular_wait_ip(MODEM_IP_TIMEOUT_MS)) {
+        ESP_LOGI(TAG, "IP obtenue en %" PRIu32 " ms après le début de cellular_start()", esp_log_timestamp() - t0);
+        diag_print_mem("après IP");                 // F3-T5
+    } else {
+        ESP_LOGE(TAG, "pas d'IP en %d s (APN, couverture ?)", MODEM_IP_TIMEOUT_MS / 1000);
+    }
+
+    ESP_ERROR_CHECK(gps_init());                    // squelette F7 (ligne D, test F1-T3)
 
     diag_print_mem("boot");                         // F2-01
     diag_print_stack("main", NULL);                 // F2-02 (scan_task / cloud_task à partir de F10 / F11)

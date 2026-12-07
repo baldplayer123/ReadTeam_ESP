@@ -111,6 +111,33 @@ projet_esp32c5/
 #define MQTT_URI             "mqtt://broker.exemple:1883"   // identifiants/TLS : hors dépôt
 #define BOARD_NAME           "ESP32-C5-WROOM-1"
 
+// --- modem 4G A7670E (F3, F4) : câblage et liaison ---
+#define MODEM_UART           1          // UART_NUM_1
+#define MODEM_TX             4          // GPIO4 de l'ESP32 -> RX du modem
+#define MODEM_RX             5          // GPIO5 de l'ESP32 <- TX du modem
+#define MODEM_RTS            (-1)       // non câblé
+#define MODEM_CTS            (-1)       // non câblé
+#define MODEM_HW_FLOW        0          // RTS/CTS non câblés : pas de contrôle de flux
+#define MODEM_PWRKEY         2          // GPIO2 -> broche PWR du HAT (-1 si non câblée)
+#define MODEM_PWRKEY_ACTIVE_HIGH 1      // HAT Waveshare : PWR haut = bouton appuyé (transistor)
+#define MODEM_PWRKEY_OFF_MS  3000       // appui long : extinction (A7670 : >= 2,5 s, à confirmer)
+#define MODEM_PWRKEY_ON_MS   1000       // appui court : allumage (ignoré si déjà allumé)
+#define MODEM_OFF_WAIT_MS    5000       // pause entre extinction et rallumage
+#define MODEM_BOOT_WAIT_S    20         // attente de AT après rallumage
+#define MODEM_BAUD           115200
+#define MODEM_DEVICE         ESP_MODEM_DCE_GENERIC   // A7670 absent de la liste esp_modem
+#define MODEM_APN            "free"     // Free Mobile ; le PIN est dans secrets.h (SIM_PIN)
+#define MODEM_UART_RX_BUF    4096
+#define MODEM_UART_TX_BUF    1024
+#define MODEM_DTE_BUF        2048
+#define MODEM_TASK_STACK     4096
+#define MODEM_TASK_PRIO      5
+#define MODEM_SYNC_TRIES     15         // essais de AT (1 s d'écart) au démarrage
+#define MODEM_PIN_WAIT_S     10         // attente de CPIN: READY après envoi du PIN
+#define MODEM_SIM_WAIT_S     15         // SIM lisible (AT+CPIN?) après le démarrage du modem
+#define MODEM_REG_TIMEOUT_S  60         // attente de l'enregistrement réseau (AT+CEREG?)
+#define MODEM_IP_TIMEOUT_MS  90000      // F3-01 : IP en moins de 90 s
+
 // --- sessions (F10) ---
 #define SCAN_INTERVAL_S      300        // 0 = continu ; sinon 60..3600
 #define SESSION_MAX_MS       60000      // durée max d'une session (budget F10)
@@ -181,6 +208,7 @@ projet_esp32c5/
 ```c
 #pragma once
 #define AP_PASS              "change-moi"   // >= 8 caractères (WPA2)
+#define SIM_PIN              ""             // code PIN de la SIM ; "" si la SIM n'a pas de PIN
 // #define MQTT_USER         "..."           // si le broker est authentifié (F11)
 // #define MQTT_PASS         "..."
 ```
