@@ -2,4 +2,19 @@ menu "Application"
     config APP_SELFTEST
         bool "Tests unitaires au démarrage"
         default n
+
+    config APP_LOG_DEBUG_TAGS
+        string "TAGs passés en DEBUG au démarrage (séparés par des virgules)"
+        default ""
+        help
+            Exemple : "gps,cellular". Sans effet si le niveau maximum de log
+            compilé est inférieur à DEBUG (build release).
+
+    config APP_F1_RESET_TEST
+        bool "Test F1-T2 : POWERON -> esp_restart() -> abort()"
+        default n
+        help
+            Uniquement pour le test F1-T2 : après un démarrage POWERON, la carte
+            appelle esp_restart() ; après un reset SW, elle appelle abort().
+            Le reset suivant (PANIC) laisse le firmware démarrer normalement.
 endmenu

@@ -143,6 +143,10 @@ projet_esp32c5/
 #define MSG_MAX_BYTES        4096       // un message WiGLE ≈ 30 lignes
 #define CMD_MAX_BYTES        512        // taille max d'une commande reçue (F13)
 
+// --- journal des erreurs récentes (F1-05) ---
+#define DIAG_ERR_LINES       20         // lignes E/W gardées en RAM
+#define DIAG_ERR_LINE_LEN    96         // octets par ligne (20 × 96 ≈ 2 Ko)
+
 // --- RAM / supervision (F2, F14) ---
 #define HEAP_ALERT_BYTES     20480      // W si RAM interne libre en dessous
 #define HEAP_CRIT_BYTES      8192       // redemarrage si plus gros bloc sous ce seuil 10 min

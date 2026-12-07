@@ -37,3 +37,17 @@ Tas au démarrage (debug) : 297 Kio + 11 Kio de RAM interne, 15 Kio de RTCRAM, 8
 - `W esp_psram` : sur le C5 rev v1.0, le contenu de la PSRAM n'est pas chiffré ; ne pas y mettre de données sensibles (pas de `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` pour TLS, à retenir en F11).
 - `W spi_flash` : CPU à 240 MHz, limité à 80 MHz pendant une écriture Flash chiffrée (sans objet : pas de chiffrement Flash).
 - Démarrage jusqu'à `app_main` : environ 3,2 s en debug (test de la PSRAM inclus).
+
+## F1 — Journalisation et identification du firmware (2026-12-07)
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Builds | OK | Debug et release : zéro avertissement dans nos composants |
+| Selftest F1-05 | OK | `selftest F1-05 OK : "W (3231) main: selftest F1-05 : ligne W de test"` |
+| F1-01 (après flash) | OK | `diag: projet_esp32c5 6ef24b0-dirty (build Dec  7 2026 17:14:00), IDF v6.3-dev-132-gad20ded62a2` / `puce rév. v1.0, reset USB, démarrage n°2` |
+| F1-T1 | non fait | Reporté (démarrage à froid POWERON non vérifié) |
+| F1-T2 | non fait | Reporté : code prêt (`CONFIG_APP_F1_RESET_TEST`) |
+| F1-T3 | non fait | Reporté : code prêt (`CONFIG_APP_LOG_DEBUG_TAGS`) |
+| F1-T4 | OK | `grep -rn "printf(" components/ main/` : aucun printf (hors hook vsnprintf de F1-05) |
+
+**Remarque environnement.** `nix-shell` définit `SOURCE_DATE_EPOCH=315532800` (1er janvier 1980), que GCC utilise pour `__DATE__` / `__TIME__` : date de build affichée « Jan 1 1980 ». Correction : `unset SOURCE_DATE_EPOCH` (à mettre dans le `shellHook`), puis supprimer `build-*/esp-idf/esp_app_format` pour forcer la recompilation.
