@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
 #include "sdkconfig.h"
 #include "esp_err.h"
 
@@ -43,3 +44,20 @@ int csq_to_dbm(int csq);
 
 // Puissance reçue en dBm ; ESP_ERR_NOT_FOUND si inconnue (CSQ 99).
 esp_err_t cellular_get_signal_dbm(int *dbm);
+
+// --- F6 : heure système (toujours en UTC, secondes Unix) ---
+
+// Démarre SNTP (une seule fois, après la première IP ; les appels suivants ne font rien).
+void time_start(void);
+
+// Attend la première synchronisation SNTP ; ESP_ERR_TIMEOUT si elle n'arrive pas.
+esp_err_t time_sync_wait(uint32_t ms);
+
+// Vrai si l'heure a été réglée depuis le démarrage (postérieure au 2025-01-01).
+bool time_is_valid(void);
+
+// "+CCLK: \"26/12/07,13:33:00+04\"" -> secondes UTC. Faux si absent ou horloge non réglée. Pure.
+bool cclk_parse(const char *r, time_t *out);
+
+// Repli : règle l'heure système sur l'horloge du modem si elle est plausible.
+esp_err_t time_from_modem(void);

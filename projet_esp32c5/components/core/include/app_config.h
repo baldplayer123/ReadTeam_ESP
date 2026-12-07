@@ -36,6 +36,11 @@
 
 #define CELLULAR_CSQ_TIMEOUT_MS  2000   // F5 : AT+CSQ (mutex + réponse)
 
+// --- heure (F6) ---
+#define SNTP_SERVER              "pool.ntp.org"
+#define TIME_SYNC_WAIT_MS        30000  // F6-01 : synchronisation en moins de 30 s
+#define TIME_CCLK_TIMEOUT_MS     1000
+
 // --- récupération de la liaison (F4) ---
 #define RECOVERY_FIRST_DELAY_S   30     // perte d'IP tolérée avant le premier essai
 #define RECOVERY_BACKOFF_MIN_S   10     // délai entre essais : 10, 20, 40… (F4-03)

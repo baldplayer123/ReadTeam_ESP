@@ -140,6 +140,11 @@ projet_esp32c5/
 
 #define CELLULAR_CSQ_TIMEOUT_MS  2000   // F5 : AT+CSQ (mutex + réponse)
 
+// --- heure (F6) ---
+#define SNTP_SERVER              "pool.ntp.org"
+#define TIME_SYNC_WAIT_MS        30000  // F6-01 : synchronisation en moins de 30 s
+#define TIME_CCLK_TIMEOUT_MS     1000
+
 // --- récupération de la liaison (F4) ---
 #define RECOVERY_FIRST_DELAY_S   30     // perte d'IP tolérée avant le premier essai
 #define RECOVERY_BACKOFF_MIN_S   10     // délai entre essais : 10, 20, 40… (F4-03)
@@ -1188,7 +1193,7 @@ bool cclk_parse(const char *r, time_t *out)   // pure, testable
     const char *p = strstr(r, "+CCLK:");
     if (!p || sscanf(p, "+CCLK: \"%d/%d/%d,%d:%d:%d%d\"", &yy, &MM, &dd, &hh, &mm, &ss, &tz) != 7)
         return false;
-    if (yy < 25) return false;                // horloge non réglée par le réseau
+    if (yy < 25 || yy > 69) return false;     // horloge non réglée par le réseau (80/01/06, 70/01/01)
     struct tm t = { .tm_year = yy + 100, .tm_mon = MM - 1, .tm_mday = dd,
                     .tm_hour = hh, .tm_min = mm, .tm_sec = ss };
     *out = mktime(&t) - tz * 15 * 60;         // TZ système = UTC0

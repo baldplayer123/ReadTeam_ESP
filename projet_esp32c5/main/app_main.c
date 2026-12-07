@@ -1,6 +1,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -123,6 +124,24 @@ static void selftest_f5(void)
 }
 #endif
 
+#if CONFIG_APP_SELFTEST
+// F6-T4 : analyse de l'horloge du modem.
+static void selftest_f6(void)
+{
+    time_t t = 0;
+    bool a = cclk_parse("+CCLK: \"26/12/07,13:33:00+04\"", &t) && (long long)t == 1796646780LL;
+    time_t t2 = 0;
+    bool b = cclk_parse("+CCLK: \"26/12/07,10:33:00-08\"", &t2) && (long long)t2 == 1796646780LL;
+    bool c = !cclk_parse("+CCLK: \"80/01/06,00:00:12+00\"", &t);
+    bool d = !cclk_parse("ERROR", &t);
+    if (a && b && c && d) {
+        ESP_LOGI(TAG, "selftest F6-T4 OK : CCLK +04 et -08 -> 1796646780, année 80 et ERROR refusés");
+    } else {
+        ESP_LOGE(TAG, "selftest F6-T4 ÉCHEC (+04 %d, -08 %d, année 80 %d, ERROR %d)", a, b, c, d);
+    }
+}
+#endif
+
 #if CONFIG_APP_F5_AT_STRESS
 // F5-T1 : chaque réponse doit correspondre à sa commande ; F5-T3 : pendant une récupération,
 // cellular_at() doit rendre ESP_ERR_INVALID_STATE immédiatement.
@@ -223,6 +242,8 @@ static void f1_reset_test(void)
 
 void app_main(void)
 {
+    setenv("TZ", "UTC0", 1);                        // F6-04 : tout en UTC (gmtime/localtime identiques)
+    tzset();
     diag_log_capture_start();                       // F1-05, avant tout autre log applicatif
     diag_init();                                    // F2-05 : allocations échouées journalisées
     nvs_init();
@@ -233,6 +254,7 @@ void app_main(void)
     selftest_f1();
     selftest_f2_alloc_fail();
     selftest_f5();
+    selftest_f6();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif
@@ -252,6 +274,14 @@ void app_main(void)
     } else if (cellular_wait_ip(MODEM_IP_TIMEOUT_MS)) {
         ESP_LOGI(TAG, "IP obtenue en %" PRIu32 " ms après le début de cellular_start()", esp_log_timestamp() - t0);
         diag_print_mem("après IP");                 // F3-T5
+        // F6 : heure UTC par SNTP, repli sur l'horloge du modem.
+        time_start();
+        if (time_sync_wait(TIME_SYNC_WAIT_MS) != ESP_OK) {
+            ESP_LOGW(TAG, "pas de synchronisation SNTP en %d s", TIME_SYNC_WAIT_MS / 1000);
+            if (time_from_modem() != ESP_OK) {
+                ESP_LOGW(TAG, "heure toujours invalide : les sessions porteront t = 0");
+            }
+        }
         int dbm = 0;
         if (cellular_get_signal_dbm(&dbm) == ESP_OK) {
             ESP_LOGI(TAG, "signal %d dBm (cellular_get_signal_dbm, F5-04)", dbm);
