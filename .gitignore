@@ -1,0 +1,20 @@
+# Builds ESP-IDF (build-debug/, build-release/, build-analyse/…)
+build/
+build-*/
+
+# Composants gérés : retéléchargés depuis dependencies.lock (lui est versionné)
+managed_components/
+
+# sdkconfig générés (on versionne seulement sdkconfig.defaults / .debug / .release)
+sdkconfig
+sdkconfig.old
+
+# Secrets : copier components/core/include/secrets.h.example en secrets.h
+secrets.h
+
+# Outils / éditeurs
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.cache/
