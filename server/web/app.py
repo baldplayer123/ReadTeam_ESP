@@ -1,12 +1,18 @@
-"""Site du projet wardriving : API JSON + page web (static/), protégés par HTTP Basic."""
+"""API du dashboard Red Team C2 : JSON, flux SSE, export WiGLE. Protégée par HTTP Basic."""
+import asyncio
+import json
 import logging
 import os
+import queue
 import re
 import secrets
+import threading
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
@@ -15,8 +21,17 @@ import db
 import wigle
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-STATIC = os.path.join(os.path.dirname(__file__), "static")
+STATIC = os.path.realpath(os.path.join(os.path.dirname(__file__), "static"))
 _basic = HTTPBasic()
+_DEVICE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+CSP = ("default-src 'self'; "
+       "img-src 'self' data: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; "
+       "style-src 'self' 'unsafe-inline'; "
+       "script-src 'self'; "
+       "connect-src 'self'; "
+       "font-src 'self' data:; "
+       "frame-ancestors 'none'; base-uri 'none'")
 
 
 def auth(c: HTTPBasicCredentials = Depends(_basic)):
@@ -33,44 +48,129 @@ async def lifespan(app):
     bridge.stop()
 
 
-app = FastAPI(title="wardrive", lifespan=lifespan, dependencies=[Depends(auth)],
+app = FastAPI(title="red-team-c2", lifespan=lifespan, dependencies=[Depends(auth)],
               docs_url=None, redoc_url=None, openapi_url=None)
 
-_STATIC_FILES = {"app.js", "style.css", "company_ids.json"}
-_DEVICE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Content-Security-Policy", CSP)
+    return resp
 
 
+# ---- Statiques (résolution sûre, sans traversée) ----
 @app.get("/")
 def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
 
 
-@app.get("/static/{name}")
-def static(name: str):
-    if name not in _STATIC_FILES:
+@app.get("/static/{path:path}")
+def static(path: str):
+    full = os.path.realpath(os.path.join(STATIC, path))
+    if not full.startswith(STATIC + os.sep) or not os.path.isfile(full):
         raise HTTPException(404)
-    return FileResponse(os.path.join(STATIC, name))
+    return FileResponse(full)
 
 
+# ---- Lecture ----
 @app.get("/api/summary")
 def summary():
     return {"broker": bridge.connected, "devices": db.devices(), "counts": db.counts()}
 
 
 @app.get("/api/sessions")
-def sessions(device: str | None = None, limit: int = Query(50, ge=1, le=500)):
-    return db.sessions(device, limit)
+def sessions(device: str | None = None, limit: int = Query(50, ge=1, le=1000),
+             offset: int = Query(0, ge=0)):
+    return db.sessions(device, limit, offset)
 
 
 @app.get("/api/networks")
 def networks(type: str | None = None, q: str | None = Query(None, max_length=64), sort: str = "last",
-             limit: int = Query(200, ge=1, le=5000)):
-    return db.networks(type, q, sort, limit)
+             limit: int = Query(200, ge=1, le=5000), offset: int = Query(0, ge=0)):
+    return db.networks(type, q, sort, limit, offset=offset)
+
+
+@app.get("/api/networks/{mac}")
+def network_detail(mac: str, type: str | None = None):
+    net = db.network(mac, type)
+    if not net:
+        raise HTTPException(404, "réseau inconnu")
+    return net
+
+
+@app.get("/api/networks/{mac}/history")
+def network_history(mac: str, type: str | None = None, limit: int = Query(300, ge=1, le=2000)):
+    return db.network_history(mac, type, limit)
+
+
+@app.get("/api/stats")
+def stats():
+    return db.stats()
 
 
 @app.get("/api/acks")
 def acks(after: int = 0):
     return db.acks(after)
+
+
+# ---- Flux temps réel ----
+def _sse(obj) -> str:
+    return "data: " + json.dumps(obj, default=str) + "\n\n"
+
+
+@app.get("/api/stream")
+async def stream(request: Request):
+    q = bridge.subscribe()
+
+    async def gen():
+        ticks = 0
+        yield "retry: 3000\n\n"
+        yield _sse({"type": "hello", "broker": bridge.connected})
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                drained = False
+                while True:
+                    try:
+                        ev = q.get_nowait()
+                    except queue.Empty:
+                        break
+                    yield _sse(ev)
+                    drained = True
+                ticks += 1
+                if not drained and ticks % 60 == 0:      # keepalive ~15 s
+                    yield ": ping\n\n"
+                await asyncio.sleep(0.25)
+        finally:
+            bridge.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    })
+
+
+# ---- Commande (limitée en débit) ----
+_hits: dict[str, deque] = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
+    now = time.monotonic()
+    with _hits_lock:
+        dq = _hits[device]
+        while dq and now - dq[0] > window:
+            dq.popleft()
+        if len(dq) >= limit:
+            return False
+        dq.append(now)
+        return True
 
 
 class Command(BaseModel):
@@ -85,19 +185,44 @@ def command(c: Command):
         raise HTTPException(400, "module invalide")
     if c.cmd not in ("scan", "interval", "status"):
         raise HTTPException(400, "commande inconnue")
+    if not _rate_ok(c.device):
+        raise HTTPException(429, "trop de commandes, réessayez dans quelques secondes")
     payload = {"cmd": c.cmd}
     if c.cmd == "interval":
         if c.s is None:
             raise HTTPException(400, "intervalle manquant")
-        payload["s"] = c.s                       # bornes vérifiées par le module (réponse err: range)
+        if c.s != 0 and not (60 <= c.s <= 3600):
+            raise HTTPException(400, "intervalle hors bornes (0 ou 60–3600 s)")
+        payload["s"] = c.s
     try:
         return {"rid": bridge.send_command(c.device, payload)}
     except RuntimeError as e:
         raise HTTPException(503, str(e))
 
 
+# ---- Maintenance (purge des données) ----
+class ClearRequest(BaseModel):
+    scope: str = "captures"
+    confirm: str
+
+
+@app.post("/api/data/clear")
+def clear_data(req: ClearRequest):
+    if req.confirm != "EFFACER":
+        raise HTTPException(400, "confirmation invalide (tapez EFFACER)")
+    if req.scope not in ("captures", "commands", "all"):
+        raise HTTPException(400, "périmètre inconnu")
+    if not _rate_ok("__admin__", limit=3, window=60):
+        raise HTTPException(429, "trop de purges, réessayez dans une minute")
+    try:
+        return db.clear_data(req.scope)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- Export ----
 @app.get("/api/export.csv")
-def export(device: str | None = None):
-    body = wigle.export(db.export_obs(device), device or "all")
+def export(device: str | None = None, type: str | None = None, since: int | None = None):
+    body = wigle.export(db.export_obs(device, type, since), device or "all")
     return PlainTextResponse(body, media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=wardrive.csv"})

@@ -16,6 +16,14 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
 - Fiche du module : le serveur envoie `{"cmd":"status"}` à chaque `online` puis toutes les `STATUS_POLL_S`
   secondes (60 par défaut, 0 pour désactiver) ; ces réponses automatiques ne s'affichent pas dans l'onglet
   Commandes.
+
+- Interface (v2) : modules ES sans build (dossier `web/static/js/`), flux temps réel SSE
+  (`GET /api/stream`) avec repli sur interrogation, thème sombre/clair, fiche réseau (drawer)
+  avec historique RSSI, carte Leaflet + clusters, statistiques (uPlot) et palette `Ctrl+K`.
+  Endpoints ajoutés : `/api/networks/<mac>`, `/api/networks/<mac>/history`, `/api/stats`,
+  pagination `offset` sur `/api/sessions` et `/api/networks`, filtres `type`/`since` sur l'export.
+  Assets front vendorisés dans `web/static/vendor/` (démo hors ligne) ; CSP et rate-limit sur `/api/cmd`.
+
 - `remote-setup.sh` ne recrée le broker que si `mosquitto.conf`, `acl` ou `passwd` ont changé : redéployer
   le site seul ne déconnecte pas le module.
 

@@ -1,8 +1,13 @@
-"""Pont MQTT : écoute ecole/+/{status,wigle,sessions,ack}, publie les commandes sur ecole/<id>/cmd."""
+"""Pont MQTT : écoute ecole/+/{status,wigle,sessions,ack}, publie les commandes sur ecole/<id>/cmd.
+
+Expose aussi un bus d'événements (files thread-safe) consommé par le flux SSE de l'API web.
+"""
 import json
 import logging
 import os
+import queue
 import threading
+import time
 
 import paho.mqtt.client as mqtt
 
@@ -16,6 +21,32 @@ _client = None
 _stop = threading.Event()
 connected = False
 
+# ---- Bus d'événements vers les clients SSE ----
+_subscribers = set()
+_sub_lock = threading.Lock()
+
+
+def subscribe():
+    q = queue.Queue(maxsize=256)
+    with _sub_lock:
+        _subscribers.add(q)
+    return q
+
+
+def unsubscribe(q):
+    with _sub_lock:
+        _subscribers.discard(q)
+
+
+def publish(event):
+    with _sub_lock:
+        subs = list(_subscribers)
+    for q in subs:
+        try:
+            q.put_nowait(event)
+        except queue.Full:          # client trop lent : on jette l'événement
+            pass
+
 
 def _on_connect(client, userdata, flags, reason_code, properties):
     global connected
@@ -24,6 +55,7 @@ def _on_connect(client, userdata, flags, reason_code, properties):
         log.info("connecté au broker")
         for t in ("status", "wigle", "sessions", "ack"):
             client.subscribe(f"{PREFIX}/+/{t}", qos=1)
+        publish({"type": "broker", "connected": True})
     else:
         log.error("connexion refusée par le broker : %s", reason_code)
 
@@ -32,6 +64,7 @@ def _on_disconnect(client, userdata, flags, reason_code, properties):
     global connected
     connected = False
     log.warning("déconnecté du broker : %s", reason_code)
+    publish({"type": "broker", "connected": False})
 
 
 def _on_message(client, userdata, msg):
@@ -43,18 +76,26 @@ def _on_message(client, userdata, msg):
         if kind == "status":
             st = msg.payload.decode("utf-8", errors="replace").strip() or "?"
             db.set_status(device, st)
+            publish({"type": "status", "device": device, "status": st})
             if st == "online" and STATUS_POLL_S:
                 _send(device, {"cmd": "status"}, auto=True)          # remplit la fiche du module
         elif kind == "wigle":
             rows = wigle.parse(msg.payload)
             new = db.add_observations(device, rows)
             log.info("%s : message WiGLE, %d lignes (%d nouvelles)", device, len(rows), new)
+            publish({"type": "net", "device": device, "new": new})
         elif kind == "sessions":
             s = json.loads(msg.payload)
             db.add_session(device, s)
             log.info("%s : session #%s (%s lignes)", device, s.get("id"), s.get("rows"))
+            publish({"type": "session", "device": device, "id": s.get("id"), "rows": s.get("rows")})
         elif kind == "ack":
-            db.add_ack(device, json.loads(msg.payload))
+            payload = json.loads(msg.payload)
+            n = db.add_ack(device, payload)
+            rid = payload.get("rid") if isinstance(payload, dict) else None
+            if not db.cmd_auto(rid):                                  # les demandes d'état auto ne notifient pas
+                publish({"type": "ack", "n": n, "device": device, "rid": rid,
+                         "payload": payload, "received_at": time.time()})
     except (ValueError, KeyError) as e:          # JSON ou CSV invalide : on journalise, on continue
         log.warning("%s : message %s illisible (%s)", device, kind, e)
 
@@ -103,4 +144,6 @@ def _send(device, payload, auto):
     info = _client.publish(f"{PREFIX}/{device}/cmd", json.dumps(body), qos=1)
     if info.rc != mqtt.MQTT_ERR_SUCCESS:
         raise RuntimeError(f"publication impossible ({info.rc})")
+    if not auto:
+        publish({"type": "cmd", "device": device, "rid": rid, "payload": payload})
     return rid

@@ -1,79 +1,116 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wardrive ESP32-C5</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<title>Red Team C2 — ESP32-C5</title>
+<meta name="description" content="Console C2 du projet Red Team WiFi : modules ESP32-C5, reconnaissance et audit sans-fil.">
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/vendor/markercluster.css">
+<link rel="stylesheet" href="/static/vendor/markercluster.default.css">
+<link rel="stylesheet" href="/static/vendor/uplot.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <h1>Wardrive <span class="dim">ESP32-C5</span></h1>
-  <div id="live"><span class="dot" id="broker-dot"></span><span id="broker-txt">…</span>
-    <label class="toggle"><input type="checkbox" id="auto" checked> mise à jour auto</label>
-    <span class="dim" id="updated"></span></div>
-</header>
+<div class="shell">
 
-<section class="tiles">
-  <div class="tile"><b id="n-wifi">–</b><span>réseaux Wi-Fi</span></div>
-  <div class="tile"><b id="n-ble">–</b><span>appareils BLE</span></div>
-  <div class="tile"><b id="n-sessions">–</b><span>sessions</span></div>
-  <div class="tile"><b id="n-obs">–</b><span>observations</span></div>
-</section>
+  <!-- ── Sidebar ─────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-line">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2v6"/><path d="M4.9 7.9 9 12"/><path d="m19.1 7.9-4.1 4.1"/><circle cx="12" cy="16" r="4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Red Team C2</div>
+          <div class="brand-sub">ESP32-C5 · 4G</div>
+        </div>
+      </div>
+    </div>
 
-<section id="devices"></section>
+    <nav class="nav" aria-label="Navigation principale">
+      <button class="nav-item active" data-route="map">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 4 6v14l5-2 6 2 5-2V4l-5 2-6-2Z"/><path d="M9 4v14M15 6v14"/></svg>
+        Carte<span class="kbd">1</span>
+      </button>
+      <button class="nav-item" data-route="networks">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M8.5 16.1a6 6 0 0 1 7 0"/><circle cx="12" cy="20" r="1"/><path d="M1.4 8.8a16 16 0 0 1 21.2 0"/></svg>
+        Réseaux<span class="kbd">2</span>
+      </button>
+      <button class="nav-item" data-route="sessions">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        Sessions<span class="kbd">3</span>
+      </button>
+      <button class="nav-item" data-route="device">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        Module<span class="kbd">4</span>
+      </button>
+      <button class="nav-item" data-route="stats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        Statistiques<span class="kbd">5</span>
+      </button>
+      <button class="nav-item" data-route="commands">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+        Commandes<span class="kbd">6</span>
+      </button>
+    </nav>
 
-<nav class="tabs">
-  <button data-tab="map" class="active">Carte</button>
-  <button data-tab="nets">Réseaux</button>
-  <button data-tab="sessions">Sessions</button>
-  <button data-tab="cmds">Commandes</button>
-</nav>
+    <div class="sidebar-foot">
+      <div class="row"><span class="dot" id="broker-dot"></span><span id="broker-txt">broker…</span></div>
+      <div class="row" style="margin-top:6px"><span id="updated" class="muted">—</span></div>
+    </div>
+  </aside>
 
-<section class="panel active" id="tab-map">
-  <div class="bar">
-    <label><input type="checkbox" id="map-wifi" checked> Wi-Fi</label>
-    <label><input type="checkbox" id="map-ble" checked> BLE</label>
-    <button id="map-fit">Recentrer</button>
+  <!-- ── Main ───────────────────────────────────────────────── -->
+  <div class="main">
+    <header class="topbar">
+      <div class="page-title" id="page-title">Carte</div>
+      <div class="spacer"></div>
+
+      <label class="sr-only" for="device-select">Module</label>
+      <select id="device-select" title="Module sélectionné"></select>
+
+      <button class="btn ghost" id="search-btn" title="Recherche (Ctrl+K)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="kbd">Ctrl K</span>
+      </button>
+
+      <button class="btn ghost icon" id="theme-btn" title="Thème clair / sombre" aria-label="Changer de thème">
+        <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+    </header>
+
+    <main class="content" id="content"></main>
   </div>
-  <div id="map"></div>
-</section>
+</div>
 
-<section class="panel" id="tab-nets">
-  <div class="bar">
-    <select id="f-type"><option value="">Tout</option><option value="WIFI">Wi-Fi</option><option value="BLE">BLE</option></select>
-    <input id="f-q" type="search" placeholder="SSID, nom ou adresse…">
-    <select id="f-sort">
-      <option value="last">plus récents</option><option value="rssi">meilleur signal</option>
-      <option value="seen">plus souvent vus</option><option value="ssid">nom</option>
-    </select>
-    <a class="btn" href="/api/export.csv">Export WiGLE CSV</a>
+<!-- Drawer générique -->
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Détails">
+  <div class="drawer-head">
+    <h2 id="drawer-title">Détails</h2><div class="spacer"></div>
+    <button class="btn ghost icon" id="drawer-close" aria-label="Fermer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
   </div>
-  <table><thead><tr><th>Type</th><th>Adresse</th><th>SSID / nom</th><th>Sécurité / fabricant</th>
-    <th>Voie</th><th>RSSI</th><th>Vu</th><th>Dernière fois (UTC)</th></tr></thead>
-    <tbody id="nets-body"></tbody></table>
-</section>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
 
-<section class="panel" id="tab-sessions">
-  <table><thead><tr><th>Module</th><th>#</th><th>Début (UTC)</th><th>Durée</th><th>Positions</th>
-    <th>Wi-Fi</th><th>BLE</th><th>Lignes</th><th>Sans pos.</th><th>Messages</th></tr></thead>
-    <tbody id="sessions-body"></tbody></table>
-</section>
+<!-- Toasts -->
+<div class="toasts" id="toasts" aria-live="polite"></div>
 
-<section class="panel" id="tab-cmds">
-  <form id="cmd-form" class="bar">
-    <select id="c-device"></select>
-    <button type="button" data-cmd="scan">Scanner maintenant</button>
-    <button type="button" data-cmd="status">État</button>
-    <input id="c-interval" type="number" min="0" max="3600" placeholder="intervalle (s)">
-    <button type="button" data-cmd="interval">Changer l'intervalle</button>
-  </form>
-  <p class="dim">Intervalle : 0 = continu, sinon 60 à 3600 s. Les réponses arrivent sur <code>ack</code>.</p>
-  <ul id="acks"></ul>
-</section>
+<!-- Palette de commandes -->
+<div class="palette-backdrop" id="palette-backdrop"></div>
+<div class="palette" id="palette" role="dialog" aria-label="Recherche et commandes" aria-hidden="true">
+  <input id="palette-input" type="search" placeholder="Rechercher un réseau, une session, une action…" autocomplete="off">
+  <ul id="palette-list"></ul>
+</div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="/static/app.js"></script>
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/vendor/markercluster.js"></script>
+<script src="/static/vendor/uplot.js"></script>
+<script type="module" src="/static/app.js"></script>
 </body>
 </html>

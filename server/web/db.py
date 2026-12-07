@@ -103,10 +103,11 @@ def add_ack(device, payload):
     rid = payload.get("rid") if isinstance(payload, dict) else None
     with _lock, _db:
         _touch(device, now)
-        _db.execute("INSERT INTO acks (device, rid, payload, received_at) VALUES (?, ?, ?, ?)",
-                    (device, rid if isinstance(rid, int) else None, json.dumps(payload), now))
+        cur = _db.execute("INSERT INTO acks (device, rid, payload, received_at) VALUES (?, ?, ?, ?)",
+                          (device, rid if isinstance(rid, int) else None, json.dumps(payload), now))
         if isinstance(payload, dict) and payload.get("cmd") == "status" and payload.get("ok"):
             _db.execute("UPDATE devices SET state = ?, state_at = ? WHERE id = ?", (json.dumps(payload), now, device))
+        return cur.lastrowid
 
 
 def devices():
@@ -126,11 +127,11 @@ def counts():
             "obs": _rows("SELECT COUNT(*) AS n FROM obs")[0]["n"]}
 
 
-def sessions(device=None, limit=50):
+def sessions(device=None, limit=50, offset=0):
     q, a = "SELECT * FROM sessions", []
     if device:
         q, a = q + " WHERE device = ?", [device]
-    out = _rows(q + " ORDER BY received_at DESC LIMIT ?", a + [limit])
+    out = _rows(q + " ORDER BY received_at DESC LIMIT ? OFFSET ?", a + [limit, offset])
     for s in out:
         s["fix"] = json.loads(s["fix"] or "[]")
     return out
@@ -139,7 +140,7 @@ def sessions(device=None, limit=50):
 _SORTS = {"last": "last_seen DESC", "rssi": "best_rssi DESC", "seen": "seen DESC", "ssid": "ssid COLLATE NOCASE"}
 
 
-def networks(kind=None, q=None, sort="last", limit=200, since=None):
+def networks(kind=None, q=None, sort="last", limit=200, since=None, offset=0):
     where, a = [], []
     if kind in ("WIFI", "BLE"):
         where.append("type = ?"); a.append(kind)
@@ -148,7 +149,54 @@ def networks(kind=None, q=None, sort="last", limit=200, since=None):
     if since:
         where.append("updated_at > ?"); a.append(since)
     sql = "SELECT * FROM nets" + (" WHERE " + " AND ".join(where) if where else "")
-    return _rows(sql + f" ORDER BY {_SORTS.get(sort, _SORTS['last'])} LIMIT ?", a + [limit])
+    return _rows(sql + f" ORDER BY {_SORTS.get(sort, _SORTS['last'])} LIMIT ? OFFSET ?", a + [limit, offset])
+
+
+def network(mac, kind=None):
+    q, a = "SELECT * FROM nets WHERE mac = ?", [mac]
+    if kind in ("WIFI", "BLE"):
+        q, a = q + " AND type = ?", a + [kind]
+    out = _rows(q + " LIMIT 1", a)
+    return out[0] if out else None
+
+
+def network_history(mac, kind=None, limit=300):
+    q, a = "SELECT * FROM obs WHERE mac = ?", [mac]
+    if kind in ("WIFI", "BLE"):
+        q, a = q + " AND type = ?", a + [kind]
+    return _rows(q + " ORDER BY first_seen DESC LIMIT ?", a + [limit])
+
+
+def stats():
+    """Répartitions et séries pour la page Statistiques."""
+    channels = _rows("""
+        SELECT type, channel,
+               CASE WHEN COALESCE(freq, 0) >= 5000 OR channel > 14 THEN '5' ELSE '2.4' END AS band,
+               COUNT(*) AS n
+        FROM nets WHERE channel IS NOT NULL
+        GROUP BY type, channel, band ORDER BY band, channel""")
+    auth = _rows("""
+        SELECT COALESCE(NULLIF(auth, ''), '(inconnu)') AS auth, COUNT(*) AS n
+        FROM nets WHERE type = 'WIFI' GROUP BY auth ORDER BY n DESC LIMIT 12""")
+    vendors = _rows("""
+        SELECT mfgr, COUNT(*) AS n FROM nets
+        WHERE type = 'BLE' AND mfgr IS NOT NULL GROUP BY mfgr ORDER BY n DESC LIMIT 12""")
+    timeline = _rows("""
+        SELECT strftime('%Y-%m-%d', t, 'unixepoch') AS d, COUNT(*) AS sessions
+        FROM sessions WHERE t IS NOT NULL AND t > 0
+        GROUP BY d ORDER BY d DESC LIMIT 14""")
+    timeline.reverse()
+    by = {r["type"]: r["n"] for r in _rows("SELECT type, COUNT(*) AS n FROM nets GROUP BY type")}
+    totals = {"wifi": by.get("WIFI", 0), "ble": by.get("BLE", 0)}
+    return {"channels": channels, "auth": auth, "vendors": vendors, "timeline": timeline, "totals": totals}
+
+
+def cmd_auto(rid):
+    """Vrai si la commande rid est une demande d'état automatique (ne pas notifier l'UI)."""
+    if rid is None:
+        return False
+    r = _rows("SELECT auto FROM cmds WHERE rid = ?", (rid,))
+    return bool(r and r[0]["auto"])
 
 
 def acks(after=0, limit=50):
@@ -160,8 +208,37 @@ def acks(after=0, limit=50):
     return out
 
 
-def export_obs(device=None):
-    q, a = "SELECT * FROM obs", []
+_CLEAR_SCOPES = {
+    "captures": ("obs", "nets", "sessions"),
+    "commands": ("acks", "cmds"),
+    "all": ("obs", "nets", "sessions", "acks", "cmds"),
+}
+
+
+def clear_data(scope="captures"):
+    """Purge les données collectées. Retourne le nombre de lignes supprimées par table."""
+    tables = _CLEAR_SCOPES.get(scope)
+    if not tables:
+        raise ValueError("périmètre inconnu")
+    counts = {}
+    with _lock:
+        with _db:                                  # transaction : commit à la sortie
+            for t in tables:
+                counts[t] = _db.execute(f"DELETE FROM {t}").rowcount
+        try:                                       # hors transaction
+            _db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            pass
+    return {"scope": scope, "deleted": counts}
+
+
+def export_obs(device=None, kind=None, since=None):
+    where, a = [], []
     if device:
-        q, a = q + " WHERE device = ?", [device]
+        where.append("device = ?"); a.append(device)
+    if kind in ("WIFI", "BLE"):
+        where.append("type = ?"); a.append(kind)
+    if since:
+        where.append("received_at >= ?"); a.append(since)
+    q = "SELECT * FROM obs" + (" WHERE " + " AND ".join(where) if where else "")
     return _rows(q + " ORDER BY first_seen", a)
