@@ -1,4 +1,4 @@
-"""Pont MQTT : écoute ecole/+/{status,wigle,sessions,ack}, publie les commandes sur ecole/<id>/cmd.
+"""Pont MQTT : écoute ecole/+/{status,wigle,sessions,ack,ext}, publie les commandes sur ecole/<id>/cmd.
 
 Expose aussi un bus d'événements (files thread-safe) consommé par le flux SSE de l'API web.
 """
@@ -17,6 +17,7 @@ import wigle
 log = logging.getLogger("bridge")
 PREFIX = "ecole"
 STATUS_POLL_S = int(os.environ.get("STATUS_POLL_S", "60"))   # 0 : pas de demande automatique d'état
+EXT_MSG_MAX = 4096                                           # garde-fou mémoire sur les messages « ext »
 _client = None
 _stop = threading.Event()
 connected = False
@@ -67,6 +68,32 @@ def _on_disconnect(client, userdata, flags, reason_code, properties):
     publish({"type": "broker", "connected": False})
 
 
+def _handle_ext(device, raw):
+    """Alerte « ext » : le résumé BLE est conservé en mémoire bornée puis diffusé sur le flux SSE.
+
+    Un message illisible est seulement journalisé : le flux des autres modules doit continuer.
+    """
+    if len(raw) > EXT_MSG_MAX:
+        log.warning("%s : alerte ext ignorée, message trop long (%d o)", device, len(raw))
+        return
+    try:
+        payload = json.loads(raw)
+    except ValueError as e:
+        log.warning("%s : alerte ext ignorée, JSON invalide (%s)", device, e)
+        return
+    if not isinstance(payload, dict):
+        log.warning("%s : alerte ext ignorée, objet JSON attendu", device)
+        return
+    if payload.get("cmd") != "ble_alerts":
+        log.debug("%s : alerte ext ignorée, commande %r inconnue", device, payload.get("cmd"))
+        return
+    entry = db.add_ext(device, payload)
+    log.info("%s : alertes BLE reçues (%s suspect(s), mode %s)",
+             device, payload.get("suspects"), payload.get("mode"))
+    publish({"type": "ext", "device": device, "payload": payload,
+             "received_at": entry["received_at"]})
+
+
 def _on_message(client, userdata, msg):
     parts = msg.topic.split("/")
     if len(parts) != 3 or parts[0] != PREFIX:
@@ -96,6 +123,8 @@ def _on_message(client, userdata, msg):
             if not db.cmd_auto(rid):                                  # les demandes d'état auto ne notifient pas
                 publish({"type": "ack", "n": n, "device": device, "rid": rid,
                          "payload": payload, "received_at": time.time()})
+        elif kind == "ext":
+            _handle_ext(device, msg.payload)
     except (ValueError, KeyError) as e:          # JSON ou CSV invalide : on journalise, on continue
         log.warning("%s : message %s illisible (%s)", device, kind, e)
 

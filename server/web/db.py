@@ -1,11 +1,16 @@
-"""Base SQLite : modules, sessions, observations WiGLE, réseaux agrégés, commandes et réponses."""
+"""Base SQLite : modules, sessions, observations WiGLE, réseaux agrégés, commandes et réponses.
+
+Les alertes « ext » des modules restent en mémoire bornée (aucune table, aucune migration).
+"""
 import json
 import os
 import sqlite3
 import threading
 import time
+from collections import deque
 
 _PATH = os.path.join(os.environ.get("DATA_DIR", "."), "wardrive.db")
+EXT_KEEP = 50                     # plafond strict : 50 dernières alertes « ext » par module
 _lock = threading.Lock()
 _db = sqlite3.connect(_PATH, check_same_thread=False)
 _db.row_factory = sqlite3.Row
@@ -218,6 +223,31 @@ def stats():
     by = {r["type"]: r["n"] for r in _rows("SELECT type, COUNT(*) AS n FROM nets GROUP BY type")}
     totals = {"wifi": by.get("WIFI", 0), "ble": by.get("BLE", 0)}
     return {"channels": channels, "auth": auth, "vendors": vendors, "timeline": timeline, "totals": totals}
+
+
+# ---- Alertes « ext » : mémoire partagée entre le pont MQTT et l'API ----
+_ext: dict[str, deque] = {}
+_ext_seq = 0
+
+
+def add_ext(device, payload):
+    """Conserve une alerte ext dans la file du module (50 dernières) et retourne l'entrée datée."""
+    global _ext_seq
+    entry = {"device": device, "payload": payload, "received_at": time.time()}
+    with _lock:
+        _ext_seq += 1
+        entry["n"] = _ext_seq
+        _ext.setdefault(device, deque(maxlen=EXT_KEEP)).append(entry)
+    return entry
+
+
+def ext_events(device=None, limit=EXT_KEEP):
+    """Alertes conservées, de la plus récente à la plus ancienne : (lignes, total disponible)."""
+    with _lock:
+        queues = [_ext.get(device, ())] if device else list(_ext.values())
+        rows = [dict(e) for q in queues for e in q]
+    rows.sort(key=lambda e: e["n"], reverse=True)
+    return rows[:limit], len(rows)
 
 
 def cmd_auto(rid):

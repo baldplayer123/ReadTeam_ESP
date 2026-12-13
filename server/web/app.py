@@ -120,6 +120,22 @@ def acks(after: int = 0):
     return db.acks(after)
 
 
+@app.get("/api/ext")
+def ext(device: str | None = None, limit: int = Query(db.EXT_KEEP, ge=1, le=db.EXT_KEEP)):
+    """Alertes BLE conservées en mémoire (bornées) : reconstruction de l'onglet au rechargement."""
+    if device is not None and not _DEVICE_RE.match(device):
+        raise HTTPException(400, "module invalide")
+    rows, total = db.ext_events(device, limit)
+    return {
+        "device": device,
+        "limit": limit,
+        "total": total,
+        "truncated": total > len(rows),
+        "events": [{"device": r["device"], "payload": r["payload"],
+                    "received_at": r["received_at"]} for r in rows],
+    }
+
+
 # ---- Flux temps réel ----
 def _sse(obj) -> str:
     return "data: " + json.dumps(obj, default=str) + "\n\n"
