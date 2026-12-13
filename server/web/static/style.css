@@ -1067,6 +1067,14 @@ label.cfg-k { cursor: pointer; }
   display: grid; grid-template-columns: minmax(340px, 1.15fr) minmax(320px, 1fr);
   gap: 12px; align-items: start;
 }
+.lab-grid > .lab-span { grid-column: 1 / -1; }
+.cap-tag {
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .03em;
+  color: var(--dim-2); border: 1px solid var(--line); border-radius: 3px;
+  padding: 0 4px;
+}
+.btn:hover .cap-tag { color: var(--dim); border-color: color-mix(in srgb, var(--acc) 35%, var(--line)); }
+.btn.primary .cap-tag { color: rgba(255, 255, 255, .8); border-color: rgba(255, 255, 255, .35); }
 
 /* Journal des ACKs : statut, horodatage, durée, résumé, console */
 .ack-head, .ack-row {

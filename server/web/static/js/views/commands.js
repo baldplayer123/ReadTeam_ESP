@@ -271,6 +271,59 @@ export function mount(root, ctx) {
           </div>
         </div>
       </div>
+      <div class="card lab-span">
+        <div class="card-head">
+          <h2>Capture PMKID / Handshake</h2>
+          <span class="spacer"></span>
+          <span class="badge warn">lab</span>
+        </div>
+        <div class="card-body stack">
+          <div class="cfg-grid">
+            <div class="cfg-field wide">
+              <label class="cfg-k" for="cm-cap-pick">Réseau récent</label>
+              <select id="cm-cap-pick" title="Réseaux Wi-Fi vus récemment, SSID visible et canal connu"></select>
+              <span class="cfg-h">remplit le BSSID, le SSID et le canal</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-cap-bssid">BSSID</label>
+              <input id="cm-cap-bssid" class="mono" placeholder="aa:bb:cc:dd:ee:ff">
+              <span class="cfg-h">point d'accès visé</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-cap-ssid">SSID</label>
+              <input id="cm-cap-ssid" placeholder="nom en clair">
+              <span class="cfg-h">exigé pour la capture</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-cap-ch">Canal</label>
+              <input id="cm-cap-ch" type="number" min="1" max="196" placeholder="1–196">
+              <span class="cfg-h">canal du BSSID</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-cap-dur">Durée</label>
+              <select id="cm-cap-dur" title="Fenêtre d'écoute">
+                <option value="10">10 s</option>
+                <option value="15" selected>15 s</option>
+                <option value="20">20 s</option>
+                <option value="30">30 s</option>
+                <option value="60">60 s</option>
+              </select>
+              <span class="cfg-h">écoute 802.11</span>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn cap-run" id="cm-pmkid-run" title="Lab uniquement">
+              <span class="cap-txt">Capturer PMKID</span><span class="cap-tag">WPA*01*</span>
+            </button>
+            <button class="btn cap-run" id="cm-handshake-run" title="Lab uniquement">
+              <span class="cap-txt">Capturer Handshake</span><span class="cap-tag">WPA*02*</span>
+            </button>
+            <span class="spacer"></span>
+            <span class="muted small mono">hashcat -m 22000</span>
+          </div>
+          <p class="note">Écoute du canal du BSSID : PMKID sur l'EAPOL M1 (WPA*01*) ou poignée de main WPA2 M1+M2 (WPA*02*). Le hash Hashcat 22000 s'affiche dans la console de travail, copiable en un clic.</p>
+        </div>
+      </div>
     </div>
 
     <div class="section-head">
@@ -382,6 +435,8 @@ export function mount(root, ctx) {
     switch (cmd) {
       case "evil": return `Evil Twin « ${extra.ssid ?? "?"} »${extra.nat ? " + tunnel NAT 4G" : ""}`;
       case "deauth": return `Deauth ${extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
+      case "pmkid": return `PMKID ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
+      case "handshake": return `Handshake ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "sta": return `Connexion « ${extra.ssid ?? "?"} »`;
       case "config": {
         const bits = [];
@@ -563,6 +618,10 @@ export function mount(root, ctx) {
         recent.filter((n) => n.channel)
           .map((n) => [n.mac, `${n.ssid || "(sans nom)"} — ${n.mac} (canal ${n.channel})`]),
         "— réseaux récents —");
+      fillSelect("cm-cap-pick",
+        recent.filter((n) => n.ssid && n.channel)
+          .map((n) => [n.mac, `${n.ssid} — ${n.mac} (canal ${n.channel})`]),
+        "— réseaux Wi-Fi récents —");
     } catch { /* serveur indisponible */ }
   }
 
@@ -578,6 +637,13 @@ export function mount(root, ctx) {
       root.querySelector("#cm-bssid").value = n.mac;
       if (n.channel) root.querySelector("#cm-ch").value = n.channel;
     }
+  });
+  root.querySelector("#cm-cap-pick").addEventListener("change", (e) => {
+    const n = recent.find((x) => x.mac === e.target.value);
+    if (!n) return;
+    root.querySelector("#cm-cap-bssid").value = n.mac;
+    root.querySelector("#cm-cap-ssid").value = n.ssid || "";
+    if (n.channel) root.querySelector("#cm-cap-ch").value = n.channel;
   });
 
   /* ----------------------------- actions ----------------------------- */
@@ -613,7 +679,25 @@ export function mount(root, ctx) {
   }));
 
   const evilBtn = root.querySelector("#cm-evil-run");
-  function syncEvilButton() {
+
+  // Boutons de capture : un travail radio à la fois, un suivi ouvert se rouvre au clic.
+  const CAPTURES = [
+    ["#cm-pmkid-run", "pmkid", "Capturer PMKID"],
+    ["#cm-handshake-run", "handshake", "Capturer Handshake"],
+  ];
+  function syncCaptureButtons() {
+    const st = jobConsoleState();
+    for (const [sel, job, label] of CAPTURES) {
+      const b = root.querySelector(sel);
+      if (!b) continue;
+      const running = st.exists && !st.ended && st.job === job;
+      b.querySelector(".cap-txt").textContent = running ? "Ouvrir le suivi" : label;
+      b.classList.toggle("primary", running);
+      b.title = running ? `${st.title} — en cours` : "Lab uniquement";
+    }
+  }
+
+  function syncLabButtons() {
     const st = jobConsoleState();
     if (st.exists && !st.ended && st.job === "evil") {
       evilBtn.textContent = "Ouvrir le suivi";
@@ -626,7 +710,7 @@ export function mount(root, ctx) {
       evilBtn.classList.remove("primary");
       evilBtn.title = "Lab uniquement";
     }
-    // Le travail est fini : solder la ligne « evil » du journal même si l'ack a été manqué par le flux.
+    // Le travail est fini : solder la ligne du journal même si l'ack a été manqué par le flux.
     if (st.exists && st.ended) {
       for (const [rid, e] of pending) {
         if (e.cmd === st.job) {
@@ -637,6 +721,7 @@ export function mount(root, ctx) {
         }
       }
     }
+    syncCaptureButtons();
     syncConsoleButtons();
   }
 
@@ -667,7 +752,7 @@ export function mount(root, ctx) {
         ["Module", state.deviceId],
       ],
     });
-    syncEvilButton();
+    syncLabButtons();
   });
 
   root.querySelector("#cm-deauth-run").addEventListener("click", async () => {
@@ -695,6 +780,63 @@ export function mount(root, ctx) {
       ],
     });
   });
+
+  /* ---------------------- captures PMKID / handshake ---------------------- */
+  function readCapture() {
+    const bssid = root.querySelector("#cm-cap-bssid").value.trim();
+    const ssid = root.querySelector("#cm-cap-ssid").value.trim();
+    const ch = Number(root.querySelector("#cm-cap-ch").value);
+    const dur = Number(root.querySelector("#cm-cap-dur").value);
+    if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) {
+      toast({ title: "BSSID invalide", kind: "warn" });
+      return null;
+    }
+    if (!ssid) {
+      toast({ title: "SSID requis", sub: "La capture exige un SSID en clair.", kind: "warn" });
+      return null;
+    }
+    if (ssid.length > 32) {
+      toast({ title: "SSID trop long", sub: "32 caractères maximum.", kind: "warn" });
+      return null;
+    }
+    if (!ch || ch < 1 || ch > 196) {
+      toast({ title: "Canal requis (1–196)", kind: "warn" });
+      return null;
+    }
+    return { bssid, ssid, ch, dur };
+  }
+
+  async function runCapture(job) {
+    const st = jobConsoleState();
+    if (st.exists && !st.ended && st.job === job) { reopenJobConsole(); return; }
+    if (!state.deviceId) return toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
+    const p = readCapture();
+    if (!p) return;
+    const label = job === "pmkid" ? "PMKID" : "Handshake";
+    const what = job === "pmkid"
+      ? "une capture PMKID (WPA*01*)"
+      : "une capture de handshake WPA2 (WPA*02*)";
+    if (!confirm(`Tenter ${what} sur « ${p.ssid} » (canal ${p.ch}, ${p.dur} s) ? (lab uniquement)`)) return;
+    const rid = await send(job, p);
+    if (rid == null) return;
+    openJobConsole({
+      job,
+      title: `${label} — ${p.ssid}`,
+      subtitle: job === "pmkid"
+        ? "Capture PMKID (EAPOL M1) · hash WPA*01* · usage laboratoire"
+        : "Capture WPA2 M1+M2 · hash WPA*02* · usage laboratoire",
+      device: state.deviceId,
+      rid,
+      fields: [
+        ["BSSID", p.bssid], ["SSID", p.ssid], ["Canal", String(p.ch)],
+        ["Écoute", `${p.dur} s`], ["Module", state.deviceId],
+      ],
+    });
+    syncLabButtons();
+  }
+
+  root.querySelector("#cm-pmkid-run").addEventListener("click", () => runCapture("pmkid"));
+  root.querySelector("#cm-handshake-run").addEventListener("click", () => runCapture("handshake"));
 
   /* ------------------------------ purge ------------------------------ */
   function renderCounts() {
@@ -756,12 +898,12 @@ export function mount(root, ctx) {
   const offAck = on("ack", renderAck);
   const offSum = on("summary", renderCounts);
   const offSumCfg = on("summary", () => { if (!cfgTouched) fillCfg(cfgState(state.deviceId)); });
-  const offJob = on("jobconsole", syncEvilButton);
+  const offJob = on("jobconsole", syncLabButtons);
   const reloadRecent = debounce(loadRecent, 600);
   const offNet = on("net", reloadRecent);
   const offSess = on("session", reloadRecent);
   loadRecent();
-  syncEvilButton();
+  syncLabButtons();
   renderCounts();
   loadHistory();
 
