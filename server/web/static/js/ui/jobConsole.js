@@ -1,7 +1,7 @@
-// Console de travail (popup) : suivi temps réel d'un job radio (evil twin, sta, pause…).
+// Console de travail (popup) : suivi temps réel d'un job radio (evil twin, pmkid, sta…).
 // Fermer la popup ne détruit rien : l'état et les logs restent en mémoire et un bouton
 // flottant permet de la rouvrir. Modulaire : registerJobPayloadHandler() pour les nouvelles features.
-import { el, esc, clock } from "./dom.js";
+import { el, esc, clock, copyToClipboard } from "./dom.js";
 import { on, emit } from "../store.js";
 import { sendCommand, getAcks } from "../api.js";
 
@@ -10,10 +10,18 @@ let seenN = new Set(), lastN = 0;
 const payloadHooks = new Set();
 
 // Une feature peut brancher ses propres événements sur la console.
-// Le hook reçoit (payload, { log, setState }) et renvoie true s'il a traité le message.
+// Le hook reçoit (payload, { log, setState, addArtifact }) et renvoie true s'il a traité le message.
 export function registerJobPayloadHandler(fn) {
   payloadHooks.add(fn);
   return () => payloadHooks.delete(fn);
+}
+
+function chrono(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 function ensure() {
@@ -22,20 +30,30 @@ function ensure() {
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="job-title">
       <div class="modal-head">
         <span class="dot" id="job-dot"></span>
-        <div style="min-width:0">
+        <div class="mh-id">
           <h2 id="job-title">Travail</h2>
-          <div class="muted" id="job-sub"></div>
+          <div class="muted small" id="job-sub"></div>
         </div>
         <span class="spacer"></span>
-        <span class="badge" id="job-badge">en cours</span>
-        <span class="mono muted" id="job-timer">00:00</span>
+        <span class="badge" id="job-badge">En cours</span>
+        <span class="job-chrono" id="job-timer" title="Temps écoulé">00:00</span>
         <button class="btn ghost icon" id="job-close" aria-label="Fermer">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
       <div class="modal-body">
-        <dl class="kv" id="job-fields"></dl>
-        <div class="job-console" id="job-log" aria-live="polite"></div>
+        <section class="job-block">
+          <div class="block-title">Paramètres</div>
+          <div class="job-fields" id="job-fields"></div>
+        </section>
+        <section class="job-block" id="job-artifacts" hidden>
+          <div class="block-title">Artefacts capturés</div>
+          <div class="job-artifact-list" id="job-artifact-list"></div>
+        </section>
+        <section class="job-block">
+          <div class="block-title">Flux d'événements</div>
+          <div class="job-console" id="job-log" aria-live="polite" role="log"></div>
+        </section>
       </div>
       <div class="modal-foot">
         <button class="btn danger" id="job-stop">Arrêter le travail</button>
@@ -47,7 +65,7 @@ function ensure() {
     </div>
   </div>`);
   chip = el(`<button class="job-chip" id="job-chip" hidden>
-    <span class="dot"></span><span class="txt"></span>
+    <span class="dot"></span><span class="txt"></span><span class="job-chip-time"></span>
   </button>`);
   document.body.appendChild(modal);
   document.body.appendChild(chip);
@@ -81,13 +99,39 @@ function log(msg, kind = "") {
   host.scrollTop = host.scrollHeight;
 }
 
+// Met en avant un artefact copiable (identifiants portail, hash Hashcat…).
+function addArtifact({ label, value, sub = "", kind = "" }) {
+  if (!cur || value == null || value === "") return;
+  const val = String(value);
+  if (cur.artifacts.some((a) => a.value === val)) return;
+  cur.artifacts.push({ label, value: val, sub, kind });
+  const host = modal.querySelector("#job-artifact-list");
+  const item = el(`<div class="ja-item ${kind}">
+    <div class="ja-meta">
+      <span class="ja-label">${esc(label)}</span>
+      ${sub ? `<span class="ja-sub">${esc(sub)}</span>` : ""}
+    </div>
+    <div class="ja-value">
+      <code class="ja-code">${esc(val)}</code>
+      <button type="button" class="btn sm ja-copy" title="Copier la valeur">
+        <span class="copy-label">Copier</span>
+      </button>
+    </div>
+  </div>`);
+  item.querySelector(".ja-copy").addEventListener("click", (e) => copyToClipboard(val, e.currentTarget));
+  host.appendChild(item);
+  modal.querySelector("#job-artifacts").hidden = false;
+}
+
 function setState(kind, text) {
   if (!cur) return;
   cur.state = kind;
-  modal.querySelector("#job-badge").className = "badge " + kind;
-  modal.querySelector("#job-badge").textContent = text;
-  modal.querySelector("#job-dot").className = "dot " + (kind === "ok" ? "ok" : kind === "bad" ? "bad" : "warn");
-  chip.querySelector(".dot").className = "dot " + (kind === "ok" ? "ok" : kind === "bad" ? "bad" : "warn");
+  const badge = modal.querySelector("#job-badge");
+  badge.className = "badge " + kind;
+  badge.textContent = text;
+  const dotCls = "dot " + (kind === "ok" ? "ok" : kind === "bad" ? "bad" : "warn");
+  modal.querySelector("#job-dot").className = dotCls;
+  chip.querySelector(".dot").className = dotCls;
   chip.querySelector(".txt").textContent = `${cur.title} — ${text}`;
   if (kind === "ok" || kind === "bad") {
     cur.ended = true;
@@ -98,9 +142,9 @@ function setState(kind, text) {
     timer = null;
     clearInterval(pollTimer);
     pollTimer = null;
-    const s = Math.floor((cur.endedAt - cur.started) / 1000);
-    modal.querySelector("#job-timer").textContent =
-      `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    const t = chrono(cur.endedAt - cur.started);
+    modal.querySelector("#job-timer").textContent = t;
+    chip.querySelector(".job-chip-time").textContent = t;
     notify();
   }
 }
@@ -138,24 +182,36 @@ function onAck(a) {
   if (!cur) return;
   const p = a.payload || {};
   for (const h of payloadHooks) {
-    try { if (h(p, { log, setState }) === true) return; } catch { /* hook fautif ignoré */ }
+    try { if (h(p, { log, setState, addArtifact }) === true) return; } catch { /* hook fautif ignoré */ }
   }
   if (p.cmd === "job" && p.job === cur.job) {
     const ok = p.ok !== false;
-    setState(ok ? "ok" : "bad", ok ? "terminé" : "erreur");
+    setState(ok ? "ok" : "bad", ok ? "Terminé" : "Échec");
     log(`Travail ${p.job} ${ok ? "terminé (ESP_OK)" : "en erreur : " + (p.err || "?")}`, ok ? "ok" : "bad");
     return;
   }
   if (p.cmd === "capture") {
+    addArtifact({
+      label: "Identifiants du portail",
+      value: `${p.user ?? "?"} / ${p.pass ?? "?"}`,
+      sub: p.ssid ? `SSID « ${p.ssid} »` : "",
+      kind: "bad",
+    });
     log(`Identifiants capturés — ${p.user} / ${p.pass}`, "bad");
     return;
   }
   if (p.cmd === "pmkid" && cur.job === "pmkid") {
     const cible = p.ssid || p.bssid || "cible";
     if (p.ok && p.hc22000) {
+      addArtifact({
+        label: "Hash Hashcat 22000 · PMKID (WPA*01*)",
+        value: p.hc22000,
+        sub: [p.ssid ? `SSID « ${p.ssid} »` : "", p.bssid ? `BSSID ${p.bssid}` : ""].filter(Boolean).join(" · "),
+        kind: "ok",
+      });
       log(`PMKID capturé — ${cible}`, "ok");
-      log(p.hc22000);      // ligne Hashcat 22000, recopiable telle quelle
-      setState("ok", "capturé");
+      log("Ligne Hashcat 22000 prête à copier.");
+      setState("ok", "Capturé");
     } else {
       log(`Aucun PMKID reçu de ${cible} (AP sans KDE PMKID ou hors portée)`, "warn");
     }
@@ -166,22 +222,14 @@ function onAck(a) {
       log("Handshake non capturé (aucune paire M1+M2)", "warn");
       return;
     }
+    addArtifact({
+      label: "Hash Hashcat 22000 · Handshake (WPA*02*)",
+      value: p.hash,
+      sub: [`BSSID ${p.bssid ?? "?"}`, `client ${p.sta ?? "?"}`].join(" · "),
+      kind: "ok",
+    });
     log(`Handshake capturé — BSSID ${p.bssid} · client ${p.sta}`, "ok");
-    log(`Hashcat 22000 : ${p.hash}`, "ok");
-    const lines = modal.querySelectorAll("#job-log .job-line");
-    const line = lines[lines.length - 1];
-    if (line) {
-      line.style.cursor = "copy";
-      line.title = "Cliquer pour copier le hash";
-      line.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(p.hash);
-          log("Hash copié dans le presse-papiers", "ok");
-        } catch {
-          log("Copie impossible : sélectionnez le hash à la main", "warn");
-        }
-      });
-    }
+    log("Ligne Hashcat 22000 prête à copier.");
     return;
   }
   if (a.rid != null && cur.rid != null && a.rid === cur.rid) {
@@ -193,9 +241,9 @@ function startTimer() {
   clearInterval(timer);
   const tick = () => {
     if (!cur) return;
-    const s = Math.floor((Date.now() - cur.started) / 1000);
-    modal.querySelector("#job-timer").textContent =
-      `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    const t = chrono((cur.endedAt || Date.now()) - cur.started);
+    modal.querySelector("#job-timer").textContent = t;
+    chip.querySelector(".job-chip-time").textContent = t;
   };
   tick();
   timer = setInterval(tick, 1000);
@@ -203,17 +251,23 @@ function startTimer() {
 
 export function openJobConsole({ job, title, subtitle = "", device, rid, fields = [] }) {
   ensure();
-  cur = { job, title, subtitle, device, rid, fields, started: Date.now(), ended: false, state: "warn", logs: [] };
+  cur = {
+    job, title, subtitle, device, rid, fields,
+    started: Date.now(), ended: false, state: "warn", logs: [], artifacts: [],
+  };
   modal.querySelector("#job-title").textContent = title;
   modal.querySelector("#job-sub").textContent = subtitle;
   modal.querySelector("#job-fields").innerHTML = fields
-    .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+    .map(([k, v]) => `<div class="job-field"><span class="jf-k">${esc(k)}</span><span class="jf-v">${esc(v)}</span></div>`)
+    .join("");
+  modal.querySelector("#job-artifact-list").innerHTML = "";
+  modal.querySelector("#job-artifacts").hidden = true;
   modal.querySelector("#job-log").innerHTML = "";
   modal.querySelector("#job-stop").disabled = false;
   modal.querySelector("#job-dismiss").disabled = true;
-  setState("warn", "en cours");
+  setState("warn", "En cours");
   chip.hidden = false;
-  chip.querySelector(".txt").textContent = `${title} — en cours`;
+  chip.querySelector(".txt").textContent = `${title} — En cours`;
   modal.hidden = false;
   seenN = new Set();
   lastN = 0;
@@ -226,7 +280,10 @@ export function openJobConsole({ job, title, subtitle = "", device, rid, fields 
 
 export function jobConsoleState() {
   return cur
-    ? { exists: true, job: cur.job, title: cur.title, ended: cur.ended, state: cur.state }
+    ? {
+      exists: true, job: cur.job, title: cur.title, rid: cur.rid,
+      ended: cur.ended, state: cur.state, started: cur.started, endedAt: cur.endedAt || null,
+    }
     : { exists: false };
 }
 
@@ -241,9 +298,9 @@ export function reopenJobConsole() {
   chip.hidden = false;
   modal.hidden = false;
   if (cur.ended) {
-    const s = Math.floor(((cur.endedAt || Date.now()) - cur.started) / 1000);
-    modal.querySelector("#job-timer").textContent =
-      `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    const t = chrono((cur.endedAt || Date.now()) - cur.started);
+    modal.querySelector("#job-timer").textContent = t;
+    chip.querySelector(".job-chip-time").textContent = t;
   } else {
     startTimer();
   }

@@ -1,121 +1,285 @@
-// Vue Commandes : uniquement les fonctionnalités existantes (scan, état, intervalle,
-// pause/reprise, evil twin et deauth lab, STA, purge) + console de suivi modulaire.
+// Vue Commandes : poste de pilotage (scan, radio) + opérations labo + journal des ACKs.
+// N'utilise que les commandes existantes : scan, status, config, interval, pause, resume,
+// evil (+ NAT 4G), deauth, sta, purge. Le suivi des travaux passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
 import { esc, clock, num, debounce } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 import { openJobConsole, reopenJobConsole, jobConsoleState } from "../ui/jobConsole.js";
 
+const PRESETS = {
+  fixed:   { interval: 300, wifi_passes: 2, ble_ms: 10000, passive_only: false },
+  mobile:  { interval: 0, wifi_passes: 1, ble_ms: 5000, passive_only: false },
+  stealth: { interval: 600, wifi_passes: 2, ble_ms: 5000, passive_only: true },
+};
+
+const CMD_LABEL = {
+  scan: "Scan", status: "État", config: "Réglages", interval: "Intervalle",
+  pause: "Pause radio", resume: "Reprise radio", evil: "Evil Twin", deauth: "Deauth",
+  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
+};
+
+const DOT = { wait: "", run: "warn", ok: "ok", bad: "bad", timeout: "bad" };
+const STATE_LABEL = { wait: "Envoi", run: "En cours", ok: "OK", bad: "Échec", timeout: "Sans réponse" };
+
+// Un ack de fin de travail porte toujours "err" ("ESP_OK" en cas de succès).
+const ackOk = (p) => p.ok !== false && (!p.err || p.err === "ESP_OK");
+const fmtDur = (ms) => (ms == null ? "—"
+  : `${(ms / 1000).toFixed(ms < 60000 ? 1 : 0).replace(".", ",")} s`);
+const fmtBle = (ms) => (!ms ? "off" : ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`);
+
+function cfgText(c) {
+  const iv = c.interval == null ? "?" : c.interval === 0 ? "continu" : `${c.interval} s`;
+  return `${iv} · ${c.wifi_passes ?? "?"} passe(s) · BLE ${fmtBle(c.ble_ms)}`
+    + (c.passive_only ? " · passif" : "");
+}
+
+function ackSummary(p) {
+  if (!p || !p.cmd) return "réponse sans commande";
+  switch (p.cmd) {
+    case "capture":
+      return `${p.ssid || "réseau"} — identifiants ${p.user ?? "?"} / ${p.pass ?? "?"}`;
+    case "job":
+      return `Travail ${p.job || "?"} ${p.ok === false ? `en échec (${p.err || "?"})` : "terminé"}`;
+    case "config":
+      return cfgText(p);
+    case "interval":
+      return `intervalle ${p.s === 0 ? "continu" : `${p.s ?? "?"} s`}`;
+    case "status": {
+      const bits = [];
+      if (p.fw) bits.push(`fw ${p.fw}`);
+      if (p.rssi != null) bits.push(`${p.rssi} dBm`);
+      if (p.queue != null) bits.push(`file ${p.queue}/${p.queue_max ?? "?"}`);
+      if (p.radio) bits.push(`radio ${p.radio}`);
+      if (p.up_s != null) bits.push(`uptime ${Math.floor(p.up_s / 60)} min`);
+      return `état — ${bits.join(" · ") || "sans détail"}`;
+    }
+    case "evil":
+      return `Evil Twin « ${p.ssid ?? "?"} »${p.nat ? " + tunnel NAT 4G" : ""}`
+        + `${p.ok === false ? " · refusé" : p.state === "pending" ? " · lancé" : ""}`;
+    case "deauth":
+      return `Deauth ${p.bssid ?? "?"} · canal ${p.ch ?? "?"}${p.sta ? ` · client ${p.sta}` : ""}`;
+    case "pmkid":
+      return p.ok
+        ? `PMKID capturé sur ${p.ssid || p.bssid || "la cible"}`
+        : `PMKID sans résultat sur ${p.ssid || p.bssid || "la cible"}`;
+    case "handshake":
+      return p.hash
+        ? `Handshake capturé (${p.ssid || p.bssid || "cible"})`
+        : `Handshake sans résultat (${p.ssid || p.bssid || "cible"})`;
+    case "sta":
+      return `connexion « ${p.ssid ?? "?"} »${p.ip ? ` · IP ${p.ip}` : ""}`;
+    default:
+      return `${CMD_LABEL[p.cmd] || p.cmd}${p.state === "pending" ? " · lancé" : ""}`
+        + `${p.err && p.err !== "ESP_OK" ? ` — ${p.err}` : ""}`;
+  }
+}
+
 export function mount(root, ctx) {
   root.innerHTML = `
+    <div class="section-head">
+      <span class="section-title">Pilotage</span>
+      <span class="muted small">Session de scan et état de la radio</span>
+    </div>
     <div class="grid cols-2">
       <div class="card">
-        <div class="card-head"><h2>Session de scan</h2></div>
+        <div class="card-head">
+          <h2>Session de scan</h2>
+          <span class="spacer"></span>
+          <span class="badge" id="cm-cfg-badge">réglages</span>
+        </div>
         <div class="card-body stack">
+          <div class="seg block" id="cm-presets" role="radiogroup" aria-label="Présets de session">
+            <button type="button" role="radio" data-preset="fixed" aria-checked="false">Fixe <span class="seg-sub">300 s</span></button>
+            <button type="button" role="radio" data-preset="mobile" aria-checked="false">Mobile continu</button>
+            <button type="button" role="radio" data-preset="stealth" aria-checked="false">Furtif passif</button>
+          </div>
+          <div class="cfg-grid">
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-interval">Intervalle</label>
+              <input id="cm-interval" type="number" min="0" max="3600" step="30" placeholder="0 = continu">
+              <span class="cfg-h">0 ou 60 à 3600 s</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-passes">Passes Wi-Fi</label>
+              <select id="cm-passes" title="Passes Wi-Fi par session">
+                <option value="1">1 passe</option>
+                <option value="2" selected>2 passes</option>
+                <option value="3">3 passes</option>
+              </select>
+              <span class="cfg-h">balayage 2,4/5 GHz</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-ble">Durée BLE</label>
+              <select id="cm-ble" title="Durée du scan BLE par session">
+                <option value="0">BLE off</option>
+                <option value="3000">3 s</option>
+                <option value="5000">5 s</option>
+                <option value="10000" selected>10 s</option>
+                <option value="20000">20 s</option>
+              </select>
+              <span class="cfg-h">écoute Bluetooth</span>
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-k">Émission</span>
+              <label class="check pill" for="cm-passive" title="Aucune émission : Wi-Fi et BLE en écoute passive">
+                <input type="checkbox" id="cm-passive"> Écoute passive
+              </label>
+              <span class="cfg-h">aucune trame émise</span>
+            </div>
+          </div>
           <div class="row">
             <button class="btn primary" data-cmd="scan">Scanner maintenant</button>
             <button class="btn" data-cmd="status">Demander l'état</button>
+            <span class="spacer"></span>
+            <button class="btn" data-cmd="config">Appliquer les réglages</button>
           </div>
-          <div class="row">
-            <input id="cm-interval" type="number" min="0" max="3600" step="30" placeholder="intervalle (s)" style="flex:1">
-            <select id="cm-passes" title="Passes Wi-Fi par session">
-              <option value="1">1 passe</option>
-              <option value="2" selected>2 passes</option>
-              <option value="3">3 passes</option>
-            </select>
-            <select id="cm-ble" title="Durée du scan BLE par session">
-              <option value="0">BLE off</option>
-              <option value="3000">BLE 3 s</option>
-              <option value="5000">BLE 5 s</option>
-              <option value="10000" selected>BLE 10 s</option>
-              <option value="20000">BLE 20 s</option>
-            </select>
-            <label class="check pill" for="cm-passive" title="Aucune émission : Wi-Fi et BLE en écoute passive">
-              <input type="checkbox" id="cm-passive"> Écoute passive
-            </label>
-            <button class="btn" data-cmd="config">Appliquer</button>
-          </div>
-          <div class="row">
-            <span class="muted small">Présets :</span>
-            <button class="btn sm" data-preset="fixed">Fixe (300 s)</button>
-            <button class="btn sm" data-preset="mobile">Mobile continu</button>
-            <button class="btn sm" data-preset="stealth">Furtif passif</button>
-          </div>
-          <p class="muted small">0 = continu, sinon 60 à 3600 s · 1 à 3 passes Wi-Fi · BLE 0 (aucun) ou 3000 à 20000 ms · « Écoute passive » supprime toute émission. Les réglages sont sauvegardés en NVS et relus au démarrage.</p>
+          <p class="note">Les réglages sont écrits en NVS sur le module et relus au démarrage. Un préset remplit le formulaire puis applique la configuration.</p>
         </div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>Radio</h2><span class="spacer"></span><span class="badge acc">F15</span></div>
+        <div class="card-head">
+          <h2>Radio</h2>
+          <span class="spacer"></span>
+          <span class="badge acc">F15</span>
+        </div>
         <div class="card-body stack">
           <div class="row">
             <button class="btn" data-cmd="pause">Pause</button>
             <button class="btn" data-cmd="resume">Reprendre</button>
           </div>
-          <p class="muted small">« Pause » garde la radio au repos (scan suspendu) jusqu'à « Reprendre ». Tout travail en cours est arrêté par « Reprendre ».</p>
+          <p class="note">« Pause » laisse la radio au repos (scan suspendu) jusqu'à « Reprendre ». « Reprendre » interrompt aussi tout travail radio en cours.</p>
         </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-head">
-        <h2>Evil Twin</h2><span class="spacer"></span><span class="badge warn">lab</span>
-      </div>
-      <div class="card-body stack">
-        <div class="row">
-          <select id="cm-evil-pick" title="SSID vus lors des derniers scans" style="min-width:120px"></select>
-          <input id="cm-evil" placeholder="SSID à cloner (liste ou saisie libre)" style="flex:1;min-width:200px">
-          <select id="cm-evil-dur" title="Durée">
-            <option value="120">2 min</option>
-            <option value="300">5 min</option>
-            <option value="600" selected>10 min</option>
-            <option value="1800">30 min</option>
-          </select>
-          <label class="check pill" for="cm-evil-nat" title="Active le NAPT lwIP : les clients du SoftAP sortent par la 4G (lab)">
-            <input type="checkbox" id="cm-evil-nat"> Tunnel NAT 4G (lab)
-          </label>
-          <button class="btn danger" id="cm-evil-run">Lancer l'Evil Twin</button>
+    <div class="section-head">
+      <span class="section-title">Opérations laboratoire</span>
+      <span class="badge warn">lab</span>
+      <span class="spacer"></span>
+      <span class="muted small">Matériel autorisé uniquement</span>
+    </div>
+    <div class="lab-grid">
+      <div class="card">
+        <div class="card-head">
+          <h2>Evil Twin</h2>
+          <span class="spacer"></span>
+          <span class="badge warn">lab</span>
         </div>
-        <p class="muted small">Crée un réseau ouvert au nom du SSID ciblé, sert une page de connexion factice et remonte les identifiants au C2. Avec « Tunnel NAT 4G », le SoftAP devient une passerelle vers la 4G (NAPT lwIP, DNS amont annoncé par DHCP) et la page reste joignable sur 192.168.4.1 ; le travail ne s'arrête alors qu'à la durée demandée. Usage laboratoire / matériel autorisé uniquement.</p>
+        <div class="card-body stack">
+          <div class="cfg-grid">
+            <div class="cfg-field wide">
+              <label class="cfg-k" for="cm-evil">SSID à cloner</label>
+              <div class="cfg-inline">
+                <select id="cm-evil-pick" title="SSID vus lors des derniers scans"></select>
+                <input id="cm-evil" placeholder="saisie libre" style="flex:1;min-width:140px">
+              </div>
+              <span class="cfg-h">nom diffusé par le portail</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-evil-dur">Durée</label>
+              <select id="cm-evil-dur" title="Durée">
+                <option value="120">2 min</option>
+                <option value="300">5 min</option>
+                <option value="600" selected>10 min</option>
+                <option value="1800">30 min</option>
+              </select>
+              <span class="cfg-h">portail actif</span>
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-k">Passerelle</span>
+              <label class="check pill" for="cm-evil-nat" title="Active le NAPT lwIP : les clients du SoftAP sortent par la 4G (lab)">
+                <input type="checkbox" id="cm-evil-nat"> Tunnel NAT 4G
+              </label>
+              <span class="cfg-h">NAPT SoftAP → 4G</span>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn danger" id="cm-evil-run">Lancer l'Evil Twin</button>
+            <span class="spacer"></span>
+            <span class="muted small">192.168.4.1</span>
+          </div>
+          <p class="note">Réseau ouvert au nom du SSID ciblé, page de connexion factice, identifiants remontés au C2. Avec le tunnel NAT 4G, le SoftAP devient une passerelle vers la 4G et le travail dure la totalité du temps demandé.</p>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="card">
+          <div class="card-head">
+            <h2>Deauth</h2>
+            <span class="spacer"></span>
+            <span class="badge warn">lab</span>
+          </div>
+          <div class="card-body stack">
+            <div class="cfg-grid">
+              <div class="cfg-field wide">
+                <label class="cfg-k" for="cm-bssid">BSSID cible</label>
+                <div class="cfg-inline">
+                  <select id="cm-bssid-pick" title="Réseaux vus lors des derniers scans"></select>
+                  <input id="cm-bssid" placeholder="aa:bb:cc:dd:ee:ff" style="flex:1;min-width:140px">
+                </div>
+                <span class="cfg-h">point d'accès visé</span>
+              </div>
+              <div class="cfg-field">
+                <label class="cfg-k" for="cm-ch">Canal</label>
+                <input id="cm-ch" type="number" min="1" max="196" placeholder="1–196">
+                <span class="cfg-h">canal du BSSID</span>
+              </div>
+              <div class="cfg-field">
+                <label class="cfg-k" for="cm-sta">Client</label>
+                <input id="cm-sta" placeholder="optionnel">
+                <span class="cfg-h">MAC ou diffusion</span>
+              </div>
+              <div class="cfg-field">
+                <label class="cfg-k" for="cm-deauth-dur">Durée</label>
+                <select id="cm-deauth-dur" title="Durée">
+                  <option value="10">10 s</option>
+                  <option value="15" selected>15 s</option>
+                  <option value="30">30 s</option>
+                  <option value="60">60 s</option>
+                </select>
+                <span class="cfg-h">rafales 802.11</span>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn danger" id="cm-deauth-run">Lancer le Deauth</button>
+            </div>
+            <p class="note">Rafales de désauthentification sur le canal du BSSID. Le scan est suspendu pendant le travail.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Connexion STA</h2></div>
+          <div class="card-body stack">
+            <div class="cfg-grid">
+              <div class="cfg-field wide">
+                <label class="cfg-k" for="cm-ssid">SSID à joindre</label>
+                <div class="cfg-inline">
+                  <select id="cm-ssid-pick" title="SSID vus lors des derniers scans"></select>
+                  <input id="cm-ssid" placeholder="saisie libre" style="flex:1;min-width:140px">
+                </div>
+                <span class="cfg-h">réseau cible</span>
+              </div>
+              <div class="cfg-field">
+                <label class="cfg-k" for="cm-pass">Mot de passe</label>
+                <input id="cm-pass" type="password" placeholder="vide = ouvert" autocomplete="new-password">
+                <span class="cfg-h">63 caractères max</span>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn" data-cmd="sta">Rejoindre</button>
+            </div>
+            <p class="note">Suspend le scan le temps d'obtenir une IP, puis rend la main.</p>
+          </div>
+        </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-head"><h2>Deauth</h2><span class="spacer"></span><span class="badge warn">lab</span></div>
-      <div class="card-body stack">
-        <div class="row">
-          <select id="cm-bssid-pick" title="Réseaux vus lors des derniers scans" style="min-width:130px"></select>
-          <input id="cm-bssid" placeholder="BSSID cible (aa:bb:cc:dd:ee:ff)" style="flex:1;min-width:200px">
-          <input id="cm-ch" type="number" min="1" max="196" placeholder="canal" style="width:110px">
-          <input id="cm-sta" placeholder="client (optionnel)" style="width:170px">
-          <select id="cm-deauth-dur" title="Durée">
-            <option value="10">10 s</option>
-            <option value="15" selected>15 s</option>
-            <option value="30">30 s</option>
-            <option value="60">60 s</option>
-          </select>
-          <button class="btn danger" id="cm-deauth-run">Lancer le Deauth</button>
-        </div>
-        <p class="muted small">Rafales de désauthentification 802.11 vers le BSSID ciblé, sur son canal. Le scan est suspendu pendant le travail. Usage laboratoire / matériel autorisé uniquement.</p>
-      </div>
+    <div class="section-head">
+      <span class="section-title">Maintenance</span>
+      <span class="spacer"></span>
+      <span class="badge bad">destructif</span>
     </div>
-
     <div class="card">
-      <div class="card-head"><h2>Connexion STA</h2></div>
-      <div class="card-body stack">
-        <div class="row">
-          <select id="cm-ssid-pick" title="SSID vus lors des derniers scans" style="min-width:110px"></select>
-          <input id="cm-ssid" placeholder="SSID à joindre" style="flex:1;min-width:160px">
-          <input id="cm-pass" type="password" placeholder="mot de passe (vide = ouvert)" style="flex:1;min-width:160px">
-          <button class="btn" data-cmd="sta">Rejoindre</button>
-        </div>
-        <p class="muted small">Suspend le scan le temps d'obtenir une IP, puis rend la main.</p>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2>Données collectées</h2><span class="spacer"></span><span class="badge bad">destructif</span>
-      </div>
+      <div class="card-head"><h2>Données collectées</h2></div>
       <div class="card-body stack">
         <div class="row">
           <span class="muted">Actuellement :</span>
@@ -131,71 +295,259 @@ export function mount(root, ctx) {
           <input id="cm-confirm" type="text" placeholder="Tapez EFFACER pour confirmer" autocomplete="off" style="flex:1;min-width:220px">
           <button class="btn danger" id="cm-clear" disabled>Purger</button>
         </div>
-        <p class="muted small">Suppression définitive en base SQLite. Les modules ne sont pas supprimés.</p>
+        <p class="note">Suppression définitive en base SQLite. Les modules ne sont pas supprimés.</p>
       </div>
     </div>
 
+    <div class="section-head">
+      <span class="section-title">Journal</span>
+      <span class="muted small" id="cm-count"></span>
+      <span class="spacer"></span>
+      <span class="muted small">60 derniers acquittements</span>
+    </div>
     <div class="card">
-      <div class="card-head"><h2>Journal des commandes</h2><span class="spacer"></span><span class="muted" id="cm-count"></span></div>
-      <div class="card-body tight"><ul id="cm-log"></ul></div>
+      <div class="ack-head" aria-hidden="true">
+        <span>Statut</span><span>Heure</span><span>Durée</span><span>Commande</span>
+        <span>Résumé du payload</span><span>Module</span><span></span>
+      </div>
+      <div id="cm-log" class="ack-list" role="log" aria-live="polite"></div>
     </div>`;
 
-  const pending = new Map(); // rid -> li
+  const pending = new Map();   // rid -> { row, cmd, sentAt, long }
   const seen = new Set();
   let lastN = 0;
-  let recent = [];          // réseaux Wi-Fi vus récemment (pour les sélecteurs)
+  let recent = [];             // réseaux Wi-Fi vus récemment (pour les sélecteurs)
+  let cfgTouched = false;
 
-  // Présets de session : intervalles et durées mesurés (F8, F9, F10).
-  const PRESETS = {
-    fixed:   { interval: 300, wifi_passes: 2, ble_ms: 10000, passive_only: false },
-    mobile:  { interval: 0, wifi_passes: 1, ble_ms: 5000, passive_only: false },
-    stealth: { interval: 600, wifi_passes: 2, ble_ms: 5000, passive_only: true },
-  };
+  const logHost = root.querySelector("#cm-log");
+  const iv = root.querySelector("#cm-interval");
+  const passes = root.querySelector("#cm-passes");
+  const bleSel = root.querySelector("#cm-ble");
+  const passive = root.querySelector("#cm-passive");
 
-  function setBle(ms) {
-    const sel = root.querySelector("#cm-ble");
-    const v = Number(ms);
-    if (![...sel.options].some((o) => Number(o.value) === v)) {
-      sel.insertAdjacentHTML("beforeend", `<option value="${v}">BLE ${v / 1000} s</option>`);
+  /* --------------------------- journal ACKs --------------------------- */
+  function rowEl({ kind = "wait", label, cmd, text, time, device, rid, sentAt }) {
+    const row = document.createElement("div");
+    row.className = `ack-row ${kind}`;
+    if (rid != null) row.dataset.rid = String(rid);
+    if (sentAt != null) row.dataset.sent = String(sentAt);
+    row.innerHTML = `
+      <span class="ack-state"><span class="dot ${DOT[kind] || ""}"></span>${esc(label || STATE_LABEL[kind] || "")}</span>
+      <span class="ack-time mono">${esc(time || "—")}</span>
+      <span class="ack-dur mono">—</span>
+      <span class="ack-cmd mono">${esc(cmd || "—")}</span>
+      <span class="ack-txt" title="${esc(text || "")}">${esc(text || "")}</span>
+      <span class="ack-dev mono">${esc(device || "")}</span>
+      <button type="button" class="btn ghost sm ack-open" hidden>Console</button>`;
+    return row;
+  }
+
+  function setRow(row, kind, { label, text, device, time, rid } = {}) {
+    row.className = `ack-row ${kind}`;
+    row.querySelector(".ack-state").innerHTML =
+      `<span class="dot ${DOT[kind] || ""}"></span>${esc(label || STATE_LABEL[kind] || "")}`;
+    if (text != null) {
+      const t = row.querySelector(".ack-txt");
+      t.textContent = text;
+      t.title = text;
     }
-    sel.value = String(v);
+    if (device) row.querySelector(".ack-dev").textContent = device;
+    if (time) row.querySelector(".ack-time").textContent = time;
+    if (rid != null) row.dataset.rid = String(rid);
+  }
+
+  function setDur(row, ms) { row.querySelector(".ack-dur").textContent = fmtDur(ms); }
+  function elapsed(e) { return Math.max(0, Date.now() - e.sentAt); }
+
+  // Affiche le bouton « Console » des lignes rattachées au suivi en mémoire.
+  function syncConsoleButtons() {
+    const st = jobConsoleState();
+    for (const b of logHost.querySelectorAll(".ack-open")) {
+      const rid = b.parentElement.dataset.rid;
+      const open = st.exists && rid != null && String(st.rid) === rid;
+      b.hidden = !open;
+      if (open) {
+        b.title = `${st.title} — ${st.ended ? "terminé" : "en cours"}`;
+        b.dataset.job = st.job || "";
+      }
+    }
+  }
+
+  logHost.addEventListener("click", (e) => {
+    const b = e.target.closest(".ack-open");
+    if (b) reopenJobConsole();
+  });
+
+  function pendingText(cmd, extra = {}) {
+    switch (cmd) {
+      case "evil": return `Evil Twin « ${extra.ssid ?? "?"} »${extra.nat ? " + tunnel NAT 4G" : ""}`;
+      case "deauth": return `Deauth ${extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
+      case "sta": return `Connexion « ${extra.ssid ?? "?"} »`;
+      case "config": {
+        const bits = [];
+        if (extra.s != null) bits.push(extra.s === 0 ? "continu" : `${extra.s} s`);
+        if (extra.wifi_passes != null) bits.push(`${extra.wifi_passes} passe(s)`);
+        if (extra.ble_ms != null) bits.push(`BLE ${fmtBle(extra.ble_ms)}`);
+        if (extra.passive_only != null) bits.push(extra.passive_only ? "passif" : "actif");
+        return `Réglages — ${bits.join(" · ")}`;
+      }
+      case "interval": return `Intervalle ${extra.s === 0 ? "continu" : `${extra.s} s`}`;
+      default: return CMD_LABEL[cmd] || cmd;
+    }
+  }
+
+  function renderAck(a) {
+    const p = a.payload || {};
+    const ok = ackOk(p);
+    if (a.n != null) {
+      if (seen.has(a.n)) return;
+      seen.add(a.n);
+      lastN = Math.max(lastN, a.n);
+    }
+
+    if (p.cmd === "capture") {
+      toast({ title: "Identifiants capturés", sub: `${p.ssid} — ${p.user}`, kind: "bad", ttl: 9000 });
+      logHost.prepend(rowEl({
+        kind: "bad", label: "Capture", cmd: "capture", text: ackSummary(p),
+        time: clock(a.received_at), device: a.device, rid: a.rid,
+      }));
+      syncConsoleButtons();
+      return;
+    }
+
+    // Ligne « en attente » correspondant à cet acquittement.
+    const entry = a.rid != null ? pending.get(a.rid) : null;
+    if (entry) {
+      if (p.state === "pending") {
+        // Travail long : on affiche « en cours » et on neutralise le timeout 30 s.
+        entry.long = true;
+        setRow(entry.row, "run", { text: ackSummary(p), device: a.device, time: clock(a.received_at) });
+        setDur(entry.row, elapsed(entry));
+      } else {
+        setRow(entry.row, ok ? "ok" : "bad", {
+          text: ackSummary(p), device: a.device, time: clock(a.received_at), rid: a.rid,
+        });
+        setDur(entry.row, a.received_at ? Math.max(0, a.received_at * 1000 - entry.sentAt) : elapsed(entry));
+        pending.delete(a.rid);
+      }
+    }
+
+    // Fin d'un travail (l'ack « job » n'a pas de rid) : on solde la ligne du travail.
+    if (p.cmd === "job") {
+      for (const [rid, e] of pending) {
+        if (e.cmd === p.job) {
+          setRow(e.row, ok ? "ok" : "bad", { text: ackSummary(p), device: a.device, time: clock(a.received_at) });
+          setDur(e.row, a.received_at ? Math.max(0, a.received_at * 1000 - e.sentAt) : elapsed(e));
+          pending.delete(rid);
+          break;
+        }
+      }
+    }
+
+    if (p.cmd === "config" && ok) fillCfg(p);              // valeurs réellement retenues
+    syncConsoleButtons();
+    toast({
+      title: ok ? "Acquittement reçu" : "Commande en erreur",
+      sub: `${a.device} — ${ackSummary(p)}`, kind: ok ? "ok" : "bad", ttl: 4000,
+    });
+  }
+
+  async function send(cmd, extra = {}) {
+    if (!state.deviceId) {
+      toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
+      return null;
+    }
+    const row = rowEl({
+      kind: "wait", cmd, text: pendingText(cmd, extra),
+      time: clock(), device: state.deviceId, sentAt: Date.now(),
+    });
+    logHost.prepend(row);
+    const sentAt = Number(row.dataset.sent);
+    try {
+      const { rid } = await sendCommand(state.deviceId, cmd, extra);
+      row.dataset.rid = String(rid);
+      row.querySelector(".ack-txt").title = `${pendingText(cmd, extra)} (rid ${rid})`;
+      pending.set(rid, { row, cmd, sentAt, long: false });
+      setTimeout(() => {
+        const e = pending.get(rid);
+        if (e && e.row === row && !e.long) {
+          pending.delete(rid);
+          setRow(row, "timeout", { text: "Pas d'acquittement (30 s)" });
+          setDur(row, 30000);
+        }
+      }, 30000);
+      syncConsoleButtons();
+      return rid;
+    } catch (e) {
+      setRow(row, "bad", { text: e.message });
+      setDur(row, Date.now() - sentAt);
+      return null;
+    }
+  }
+
+  /* --------------------------- configuration --------------------------- */
+  function setBle(ms) {
+    const v = Number(ms);
+    if (![...bleSel.options].some((o) => Number(o.value) === v)) {
+      bleSel.insertAdjacentHTML("beforeend", `<option value="${v}">${v / 1000} s</option>`);
+    }
+    bleSel.value = String(v);
   }
 
   // Réglages actuellement affichés (intervalle vide = inchangé).
   function readCfg() {
-    const s = root.querySelector("#cm-interval").value.trim();
+    const s = iv.value.trim();
     return {
       ...(s === "" ? {} : { s: Number(s) }),
-      wifi_passes: Number(root.querySelector("#cm-passes").value),
-      ble_ms: Number(root.querySelector("#cm-ble").value),
-      passive_only: root.querySelector("#cm-passive").checked,
+      wifi_passes: Number(passes.value),
+      ble_ms: Number(bleSel.value),
+      passive_only: passive.checked,
     };
   }
 
-  // Recopie l'état connu du module (champ "config" d'app_status_json) dans le formulaire.
+  // Préset correspondant exactement au formulaire (aucun si personnalisé).
+  function syncPresets() {
+    const s = iv.value.trim();
+    const cur = {
+      interval: s === "" ? null : Number(s),
+      wifi_passes: Number(passes.value),
+      ble_ms: Number(bleSel.value),
+      passive_only: passive.checked,
+    };
+    for (const b of root.querySelectorAll("[data-preset]")) {
+      const p = PRESETS[b.dataset.preset];
+      const on = p.interval === cur.interval && p.wifi_passes === cur.wifi_passes
+        && p.ble_ms === cur.ble_ms && p.passive_only === cur.passive_only;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", String(on));
+    }
+  }
+
+  // Recopie l'état connu du module (champ « config » d'app_status_json) dans le formulaire.
   function fillCfg(st) {
     if (!st) return;
-    const iv = root.querySelector("#cm-interval");
     if (st.interval != null && iv.value === "") iv.value = String(st.interval);
-    if (st.wifi_passes != null) root.querySelector("#cm-passes").value = String(st.wifi_passes);
+    if (st.wifi_passes != null) passes.value = String(st.wifi_passes);
     if (st.ble_ms != null) setBle(st.ble_ms);
-    if (st.passive_only != null) root.querySelector("#cm-passive").checked = !!st.passive_only;
+    if (st.passive_only != null) passive.checked = !!st.passive_only;
+    syncPresets();
   }
 
   fillCfg((state.summary?.devices || []).find((d) => d.id === state.deviceId)?.state);
-
-  // Tant que l'utilisateur n'a rien modifié, le formulaire suit l'état connu du module.
-  let cfgTouched = false;
-  root.querySelectorAll("#cm-interval, #cm-passes, #cm-ble, #cm-passive")
-    .forEach((el) => el.addEventListener("change", () => { cfgTouched = true; }));
   const cfgState = (id) => (state.summary?.devices || []).find((d) => d.id === id)?.state;
 
+  // Tant que l'utilisateur n'a rien modifié, le formulaire suit l'état connu du module.
+  root.querySelectorAll("#cm-interval, #cm-passes, #cm-ble, #cm-passive")
+    .forEach((el) => el.addEventListener("change", () => { cfgTouched = true; syncPresets(); }));
+  syncPresets();
+
+  /* ---------------------------- sélecteurs ---------------------------- */
   function fillSelect(id, entries, placeholder) {
     const sel = document.getElementById(id);
     if (!sel) return;
     const cur = sel.value;
-    sel.innerHTML = `<option value="">${esc(placeholder)}</option>` +
-      entries.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
+    sel.innerHTML = `<option value="">${esc(placeholder)}</option>`
+      + entries.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
     if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
   }
 
@@ -214,117 +566,19 @@ export function mount(root, ctx) {
     } catch { /* serveur indisponible */ }
   }
 
-  document.getElementById("cm-evil-pick").addEventListener("change", (e) => {
-    if (e.target.value) document.getElementById("cm-evil").value = e.target.value;
+  root.querySelector("#cm-evil-pick").addEventListener("change", (e) => {
+    if (e.target.value) root.querySelector("#cm-evil").value = e.target.value;
   });
-  document.getElementById("cm-ssid-pick").addEventListener("change", (e) => {
-    if (e.target.value) document.getElementById("cm-ssid").value = e.target.value;
+  root.querySelector("#cm-ssid-pick").addEventListener("change", (e) => {
+    if (e.target.value) root.querySelector("#cm-ssid").value = e.target.value;
   });
-  document.getElementById("cm-bssid-pick").addEventListener("change", (e) => {
+  root.querySelector("#cm-bssid-pick").addEventListener("change", (e) => {
     const n = recent.find((x) => x.mac === e.target.value);
     if (n) {
-      document.getElementById("cm-bssid").value = n.mac;
-      if (n.channel) document.getElementById("cm-ch").value = n.channel;
+      root.querySelector("#cm-bssid").value = n.mac;
+      if (n.channel) root.querySelector("#cm-ch").value = n.channel;
     }
   });
-
-  /* ----------------------------- journal ----------------------------- */
-  function logLine(kind, text, sub = "") {
-    const li = document.createElement("li");
-    li.className = `log-line ${kind}`;
-    li.innerHTML = `<span class="ic">${kind === "ok" ? "✔" : kind === "bad" ? "✘" : "…"}</span>
-      <span class="txt">${esc(text)}</span>
-      ${sub ? `<span class="sub">${esc(sub)}</span>` : ""}`;
-    return li;
-  }
-
-  function ackSummary(p) {
-    if (p.cmd === "capture") return `capture ${p.ssid} : ${p.user} / ${p.pass}`;
-    if (p.cmd === "job") return `travail ${p.job} ${p.ok === false ? "en erreur : " + (p.err || "?") : "terminé"}`;
-    if (p.cmd === "config") {
-      const iv = p.interval == null ? "?" : p.interval === 0 ? "continu" : `${p.interval} s`;
-      return `config : ${iv} · ${p.wifi_passes ?? "?"} passe(s) · BLE ${p.ble_ms ? `${p.ble_ms} ms` : "off"}` +
-        `${p.passive_only ? " · passif" : ""}`;
-    }
-    return `${p.cmd || "?"}${p.s != null ? " = " + p.s : ""}${p.err ? " — " + p.err : ""}`;
-  }
-
-  function renderAck(a) {
-    const p = a.payload || {};
-    const ok = p.ok !== false && !p.err;
-    if (a.n != null) {
-      if (seen.has(a.n)) return;
-      seen.add(a.n);
-      lastN = Math.max(lastN, a.n);
-    }
-    if (p.cmd === "capture") {
-      toast({ title: "Identifiants capturés", sub: `${p.ssid} — ${p.user}`, kind: "bad", ttl: 9000 });
-      document.getElementById("cm-log").prepend(logLine("bad", ackSummary(p), `${a.device} · ${clock(a.received_at)}`));
-      return;
-    }
-    // Solde la ligne « en attente » correspondant à cet acquittement.
-    if (a.rid != null) {
-      const li = pending.get(a.rid);
-      if (li) {
-        if (p.state === "pending") {
-          // Travail long : on affiche « en cours » et on neutralise le timeout 30 s.
-          li.dataset.long = "1";
-          li.className = "log-line wait";
-          li.querySelector(".ic").textContent = "…";
-          li.querySelector(".sub").textContent = "en cours";
-        } else {
-          li.className = `log-line ${ok ? "ok" : "bad"}`;
-          li.querySelector(".ic").textContent = ok ? "✔" : "✘";
-          li.querySelector(".sub").textContent = `${a.device} · ${ok ? "ok" : "erreur"}`;
-          pending.delete(a.rid);
-        }
-      }
-    }
-    if (p.cmd === "job") {
-      for (const [rid, li] of pending) {
-        if (li.dataset.cmd === p.job) {
-          li.className = `log-line ${ok ? "ok" : "bad"}`;
-          li.querySelector(".ic").textContent = ok ? "✔" : "✘";
-          li.querySelector(".sub").textContent = `${a.device} · terminé`;
-          pending.delete(rid);
-          break;
-        }
-      }
-    }
-    if (p.cmd === "config" && ok) {
-      fillCfg(p);                                       // valeurs réellement retenues
-    }
-    toast({ title: ok ? "Acquittement reçu" : "Commande en erreur", sub: `${a.device} — ${ackSummary(p)}`, kind: ok ? "ok" : "bad", ttl: 4000 });
-  }
-
-  async function send(cmd, extra = {}) {
-    if (!state.deviceId) {
-      toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
-      return null;
-    }
-    const li = logLine("wait", `${cmd} → ${state.deviceId}`, "en attente");
-    li.dataset.cmd = cmd;
-    document.getElementById("cm-log").prepend(li);
-    try {
-      const { rid } = await sendCommand(state.deviceId, cmd, extra);
-      li.querySelector(".txt").textContent = `${cmd} → ${state.deviceId} (rid ${rid})`;
-      pending.set(rid, li);
-      setTimeout(() => {
-        if (pending.get(rid) === li && !li.dataset.long) {
-          pending.delete(rid);
-          li.className = "log-line bad";
-          li.querySelector(".ic").textContent = "✘";
-          li.querySelector(".sub").textContent = "pas d'acquittement (30 s)";
-        }
-      }, 30000);
-      return rid;
-    } catch (e) {
-      li.className = "log-line bad";
-      li.querySelector(".ic").textContent = "✘";
-      li.querySelector(".sub").textContent = e.message;
-      return null;
-    }
-  }
 
   /* ----------------------------- actions ----------------------------- */
   root.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => {
@@ -332,7 +586,7 @@ export function mount(root, ctx) {
     if (cmd === "config") {
       send("config", readCfg());
     } else if (cmd === "interval") {
-      const v = root.querySelector("#cm-interval").value;
+      const v = iv.value.trim();
       if (v === "") return toast({ title: "Intervalle manquant", kind: "warn" });
       send("interval", { s: Number(v) });
     } else if (cmd === "sta") {
@@ -345,14 +599,16 @@ export function mount(root, ctx) {
     }
   }));
 
-  // Présets : remplissent le formulaire puis appliquent (une seule commande "config").
+  // Présets : remplissent le formulaire puis appliquent (une seule commande « config »).
   root.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
     const p = PRESETS[b.dataset.preset];
     if (!p) return;
-    root.querySelector("#cm-interval").value = String(p.interval);
-    root.querySelector("#cm-passes").value = String(p.wifi_passes);
+    iv.value = String(p.interval);
+    passes.value = String(p.wifi_passes);
     setBle(p.ble_ms);
-    root.querySelector("#cm-passive").checked = p.passive_only;
+    passive.checked = p.passive_only;
+    cfgTouched = true;
+    syncPresets();
     send("config", { s: p.interval, wifi_passes: p.wifi_passes, ble_ms: p.ble_ms, passive_only: p.passive_only });
   }));
 
@@ -372,17 +628,18 @@ export function mount(root, ctx) {
     }
     // Le travail est fini : solder la ligne « evil » du journal même si l'ack a été manqué par le flux.
     if (st.exists && st.ended) {
-      for (const [rid, li] of pending) {
-        if (li.dataset.cmd === st.job) {
-          li.className = `log-line ${st.state === "ok" ? "ok" : "bad"}`;
-          li.querySelector(".ic").textContent = st.state === "ok" ? "✔" : "✘";
-          li.querySelector(".sub").textContent = "terminé";
+      for (const [rid, e] of pending) {
+        if (e.cmd === st.job) {
+          setRow(e.row, st.state === "ok" ? "ok" : "bad", { text: "Travail terminé" });
+          setDur(e.row, elapsed(e));
           pending.delete(rid);
           break;
         }
       }
     }
+    syncConsoleButtons();
   }
+
   evilBtn.addEventListener("click", async () => {
     const st = jobConsoleState();
     if (st.exists && !st.ended && st.job === "evil") {  // suivi Evil Twin en cours : on l'ouvre, pas de relance
@@ -419,9 +676,9 @@ export function mount(root, ctx) {
     const dur = Number(root.querySelector("#cm-deauth-dur").value);
     if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return toast({ title: "BSSID invalide", kind: "warn" });
     if (!ch || ch < 1 || ch > 196) return toast({ title: "Canal requis (1–196)", kind: "warn" });
-    if (!confirm(`Lancer un deauth sur ${bssid} (canal ${ch}) ? (lab uniquement)`)) return;
     const sta = root.querySelector("#cm-sta").value.trim();
     if (sta && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(sta)) return toast({ title: "MAC client invalide", kind: "warn" });
+    if (!confirm(`Lancer un deauth sur ${bssid} (canal ${ch}) ? (lab uniquement)`)) return;
     const extra = { bssid, ch, dur };
     if (sta) extra.sta = sta;
     const rid = await send("deauth", extra);
@@ -432,7 +689,10 @@ export function mount(root, ctx) {
       subtitle: "Désauthentification 802.11 · usage laboratoire",
       device: state.deviceId,
       rid,
-      fields: [["BSSID", bssid], ["Canal", String(ch)], ["Durée", `${dur} s`], ["Module", state.deviceId]],
+      fields: [
+        ["BSSID", bssid], ["Canal", String(ch)], ["Durée", `${dur} s`],
+        ["Client", sta || "diffusion"], ["Module", state.deviceId],
+      ],
     });
   });
 
@@ -475,16 +735,21 @@ export function mount(root, ctx) {
     try {
       const acks = await getAcks(0);
       const list = acks.slice(0, 60).reverse();
-      const host = document.getElementById("cm-log");
-      host.innerHTML = "";
+      logHost.innerHTML = "";
       for (const a of list) {
         seen.add(a.n);
         lastN = Math.max(lastN, a.n);
         const p = a.payload || {};
-        const ok = p.ok !== false && !p.err;
-        host.prepend(logLine(ok ? "ok" : "bad", ackSummary(p), `${a.device} · ${clock(a.received_at)}`));
+        const ok = ackOk(p);
+        logHost.prepend(rowEl({
+          kind: ok ? "ok" : "bad", cmd: p.cmd, text: ackSummary(p),
+          time: clock(a.received_at), device: a.device, rid: a.rid,
+        }));
       }
       document.getElementById("cm-count").textContent = `${acks.length} réponses`;
+      // Les lignes « en attente » dont le DOM a été remplacé ne sont plus suivies.
+      for (const [rid, e] of pending) if (!e.row.isConnected) pending.delete(rid);
+      syncConsoleButtons();
     } catch { /* serveur indisponible */ }
   }
 
@@ -500,6 +765,11 @@ export function mount(root, ctx) {
   renderCounts();
   loadHistory();
 
+  // Durée courante des lignes encore en attente.
+  const tick = setInterval(() => {
+    for (const e of pending.values()) setDur(e.row, elapsed(e));
+  }, 1000);
+
   const poll = setInterval(async () => {
     if (state.stream === "open") return;
     try {
@@ -508,5 +778,11 @@ export function mount(root, ctx) {
     } catch { /* ignore */ }
   }, 6000);
 
-  return { destroy() { offAck(); offSum(); offSumCfg(); offJob(); offNet(); offSess(); clearInterval(poll); }, refresh: loadHistory };
+  return {
+    destroy() {
+      offAck(); offSum(); offSumCfg(); offJob(); offNet(); offSess();
+      clearInterval(poll); clearInterval(tick);
+    },
+    refresh: loadHistory,
+  };
 }
