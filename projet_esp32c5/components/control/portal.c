@@ -346,8 +346,60 @@ void portal_http_stop(void)
 // NAPT lwIP sur le netif AP, on garde PPP comme route par défaut et le DHCP du SoftAP annonce un
 // DNS amont joignable par le tunnel (celui de PPP, sinon PORTAL_NAT_DNS_FALLBACK). Le DNS captif
 // reste en secondaire : tunnel indisponible, la page de connexion revient.
+//
+// La route par défaut est le point fragile : esp_netif remplace le netif par défaut par tout
+// netif qui démarre ou obtient une IP, sauf si l'actuel a une priorité STRICTEMENT supérieure
+// (SoftAP 10, PPP 20). Un SoftAP qui démarre alors que PPP n'a pas encore d'IP prend donc la
+// route, et tout ce que le module émet (MQTT, TLS, DNS, SNTP) part sur le SoftAP au lieu de la
+// 4G. esp_netif_set_default_netif(PPP_DEF) installe en plus un verrou qui désactive cette
+// réévaluation (perte d'IP 4G comprise) : c'est lui qui garde le chemin MQTT en place. On
+// verrouille donc PPP avant d'activer le NAPT, on le vérifie après chaque opération qui touche
+// aux netifs (NAPT, DNS, arrêt/redémarrage du serveur DHCP) et à la fermeture.
+
+#define NAT_AP_UP_WAIT_MS  2000   // WIFI_EVENT_AP_START est asynchrone après le passage en APSTA
 
 static bool s_nat_on;
+
+static esp_netif_t *ppp_netif(void)
+{
+    return esp_netif_get_handle_from_ifkey("PPP_DEF");     // clé de ESP_NETIF_DEFAULT_PPP()
+}
+
+// Verrouille PPP comme route par défaut (idempotent) ; « step » nomme l'opération qui précède.
+// Le journal n'apparaît qu'en cas de reprise, une ligne par dérive constatée.
+static esp_err_t ppp_route_pin(const char *step)
+{
+    esp_netif_t *ppp = ppp_netif();
+    if (ppp == NULL) {
+        ESP_LOGE(TAG, "tunnel NAT : netif PPP absent (%s)", step);
+        return ESP_ERR_INVALID_STATE;
+    }
+    bool was_ppp = (esp_netif_get_default_netif() == ppp);
+    esp_err_t e = esp_netif_set_default_netif(ppp);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "tunnel NAT : PPP refusé comme route par défaut (%s) : %s", step,
+                 esp_err_to_name(e));
+    } else if (!was_ppp) {
+        ESP_LOGW(TAG, "tunnel NAT : route par défaut reprise par PPP (%s)", step);
+    }
+    return e;
+}
+
+// esp_netif_napt_enable() refuse un netif encore « down ». Après le passage en APSTA, le netif du
+// SoftAP ne monte qu'à la réception de WIFI_EVENT_AP_START : sans cette attente bornée, l'échec
+// laissait le portail captif seul (tunnel demandé mais jamais actif).
+static bool ap_wait_up(esp_netif_t *ap)
+{
+    const int64_t until = esp_timer_get_time() + (int64_t)NAT_AP_UP_WAIT_MS * 1000;
+    while (!esp_netif_is_netif_up(ap)) {
+        if (esp_timer_get_time() >= until) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+        radio_wdt_reset();
+    }
+    return true;
+}
 
 static esp_err_t ap_dns_set(esp_netif_t *ap, esp_netif_dns_type_t type, const esp_ip4_addr_t *addr)
 {
@@ -379,7 +431,7 @@ static esp_err_t ap_dns_offer(esp_netif_t *ap, bool enable)
 
 static bool upstream_dns(esp_ip4_addr_t *out, bool *from_ppp)
 {
-    esp_netif_t *ppp = esp_netif_get_handle_from_ifkey("PPP_DEF");
+    esp_netif_t *ppp = ppp_netif();
     esp_netif_dns_info_t d = { 0 };
     *from_ppp = false;
     if (ppp != NULL && esp_netif_get_dns_info(ppp, ESP_NETIF_DNS_MAIN, &d) == ESP_OK &&
@@ -401,6 +453,14 @@ esp_err_t portal_nat_start(void)
         ESP_LOGE(TAG, "tunnel NAT : netif AP absent");
         return ESP_ERR_INVALID_STATE;
     }
+    if (!ap_wait_up(ap)) {
+        ESP_LOGE(TAG, "tunnel NAT : SoftAP pas encore actif, tunnel non armé");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (ppp_netif() == NULL) {
+        ESP_LOGE(TAG, "tunnel NAT : netif PPP absent, pas d'amont à relayer");
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_netif_ip_info_t ip = { 0 };
     esp_err_t e = esp_netif_get_ip_info(ap, &ip);
     if (e != ESP_OK) {
@@ -418,19 +478,18 @@ esp_err_t portal_nat_start(void)
         return ESP_ERR_INVALID_STATE;
     }
     const esp_ip4_addr_t captive = { .addr = ip.ip.addr };
-    esp_netif_t *ppp = esp_netif_get_handle_from_ifkey("PPP_DEF");
-    if (ppp != NULL) {
-        esp_netif_set_default_netif(ppp);        // la 4G reste la route : le SoftAP ne doit pas la prendre
+    // La 4G reste la route : verrouillée avant toute modification d'état des netifs, pour que le
+    // SoftAP (priorité 10) ne puisse pas la remplacer si PPP perd son IP pendant le tunnel.
+    e = ppp_route_pin("avant NAPT");
+    if (e != ESP_OK) {
+        return e;
     }
     if (!from_ppp) {
         ESP_LOGW(TAG, "tunnel NAT : DNS de PPP inconnu, amont %s", PORTAL_NAT_DNS_FALLBACK);
     }
-    e = esp_netif_napt_enable(ap);
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "tunnel NAT indisponible : %s", esp_err_to_name(e));
-        return e;
-    }
     s_nat_on = true;                             // à partir d'ici, portal_nat_stop() défait tout
+    // DNS annoncé par le DHCP AVANT l'activation du NAPT : un client qui demande son bail dans
+    // les premières secondes (souvent le cas) reçoit l'amont et pas seulement le DNS captif.
     e = ap_dns_set(ap, ESP_NETIF_DNS_MAIN, &up);
     if (e == ESP_OK) {
         e = ap_dns_set(ap, ESP_NETIF_DNS_BACKUP, &captive);
@@ -438,13 +497,20 @@ esp_err_t portal_nat_start(void)
     if (e == ESP_OK) {
         e = ap_dns_offer(ap, true);
     }
+    if (e == ESP_OK) {
+        ppp_route_pin("option DNS du DHCP");     // le serveur DHCP a été arrêté puis relancé
+        e = esp_netif_napt_enable(ap);
+    }
     if (e != ESP_OK) {
-        ESP_LOGE(TAG, "tunnel NAT : option DNS du DHCP refusée (%s)", esp_err_to_name(e));
+        ESP_LOGE(TAG, "tunnel NAT indisponible (%s), retour au portail captif", esp_err_to_name(e));
         portal_nat_stop();
         return e;
     }
-    ESP_LOGW(TAG, "tunnel NAPT actif : clients du SoftAP -> 4G, DNS amont " IPSTR " (captif " IPSTR ")",
-             IP2STR(&up), IP2STR(&captive));
+    ppp_route_pin("activation NAPT");
+    esp_netif_t *def = esp_netif_get_default_netif();
+    const char *route = (def != NULL) ? esp_netif_get_ifkey(def) : NULL;
+    ESP_LOGW(TAG, "tunnel NAPT actif : clients du SoftAP -> 4G, DNS amont " IPSTR " (captif " IPSTR
+             "), route %s", IP2STR(&up), IP2STR(&captive), route != NULL ? route : "aucune");
     return ESP_OK;
 }
 
@@ -458,12 +524,20 @@ void portal_nat_stop(void)
     if (ap == NULL) {
         return;
     }
+    // 1. plus aucun paquet n'est traduit avant de toucher DNS et DHCP.
+    esp_err_t e = esp_netif_napt_disable(ap);    // libère la table NAPT (~10 Ko, 512 entrées)
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "tunnel NAT : NAPT non désactivé (%s)", esp_err_to_name(e));
+    }
+    // 2. DNS captif rétabli des deux côtés : plus aucun amont 4G dans la configuration du SoftAP.
     esp_netif_ip_info_t ip = { 0 };
     if (esp_netif_get_ip_info(ap, &ip) == ESP_OK && ip.ip.addr != 0) {
         const esp_ip4_addr_t captive = { .addr = ip.ip.addr };
-        (void)ap_dns_set(ap, ESP_NETIF_DNS_MAIN, &captive);   // retour au DNS captif seul
+        (void)ap_dns_set(ap, ESP_NETIF_DNS_MAIN, &captive);
+        (void)ap_dns_set(ap, ESP_NETIF_DNS_BACKUP, &captive);
     }
     (void)ap_dns_offer(ap, false);               // option 6 : défaut lwIP (IP du SoftAP)
-    (void)esp_netif_napt_disable(ap);            // libère la table NAPT (~16 Ko en PSRAM)
+    // 3. route par défaut rendue à PPP (la 4G reste l'unique sortie du module).
+    (void)ppp_route_pin("fermeture NAPT");
     ESP_LOGI(TAG, "tunnel NAPT fermé");
 }
