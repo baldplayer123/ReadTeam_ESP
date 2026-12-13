@@ -25,6 +25,7 @@
 #include "radio.h"
 #include "jobs.h"
 #include "cloud.h"
+#include "ota.h"
 #include "wigle.h"
 #include "civil_time.h"
 #include "cJSON.h"
@@ -846,6 +847,19 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         app_status_json(rep);
         return ESP_OK;
     }
+    if (strcmp(cmd, "ota") == 0) {
+        // Mise à jour OTA : l'URL est vérifiée (https, hôte autorisé) et une tâche dédiée, en RAM
+        // interne, fait le téléchargement. Ici, rien de long : cloud_task a sa pile en PSRAM.
+        const cJSON *url = cJSON_GetObjectItemCaseSensitive(req, "url");
+        if (!cJSON_IsString(url) || url->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t e = ota_request(url->valuestring);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
     // F15 : travaux radio (l'arbitre les sérialise et rend la radio au scan).
     if (strcmp(cmd, "deauth") == 0) {
         const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
@@ -1089,6 +1103,7 @@ void app_main(void)
 #endif
         cellular_supervise();
         supervision_tick();                         // F14 : santé, signal, RAM, relance MQTT
+        ota_confirm_tick();                         // OTA : image confirmée après boot sain + MQTT
         uint32_t rc, hw;
         cellular_get_stats(&rc, &hw);
         if (rc != last_reconnects || hw != last_hw_resets) {

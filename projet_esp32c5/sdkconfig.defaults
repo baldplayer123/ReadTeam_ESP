@@ -90,6 +90,21 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 
+# --- Mise à jour OTA par 4G (partitions.csv : otadata + ota_0/ota_1 de 3 Mo) ---
+# Le bootloader démarre une image installée par OTA en PENDING_VERIFY et ne la confirme pas de
+# lui-même : c'est l'application qui appelle esp_ota_mark_app_valid_cancel_rollback()
+# (ota_confirm_tick, après démarrage sain + connexion MQTT). Sans confirmation avant le prochain
+# redémarrage, le bootloader revient seul à l'image précédente.
+CONFIG_BOOTLOADER_APP_ROLLBACK=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y
+# HTTPS obligatoire : l'URL est déjà filtrée côté firmware (hôte de liste blanche) et le certificat
+# du serveur est vérifié avec le bundle de CA. Bundle « common » (13 Ko mesurés, contre 54 Ko pour
+# le bundle complet) : ~99 % des serveurs couverts, et 40 Ko de Flash en moins dans chaque
+# emplacement OTA.
+# CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP is not set
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+
 # Pile de app_main : esp_modem est démarré depuis cette tâche (à réduire après mesure)
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 

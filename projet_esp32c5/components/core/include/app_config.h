@@ -21,6 +21,16 @@
 #define PUBACK_TIMEOUT_MS    10000      // F12-07 : attente du PUBACK de chaque message
 #define BOARD_NAME           "ESP32-C5-WROOM-1"
 
+// --- mise à jour OTA par 4G (table dual OTA de partitions.csv + rollback) ---
+#define OTA_URL_HOST         "ota.redteam.example"  // SEUL hôte accepté par la commande ota : doit être
+                                                    // le SAN du certificat du serveur (à remplacer)
+#define OTA_URL_MAX          192        // longueur maximale d'une URL acceptée
+#define OTA_TASK_STACK       8192       // pile de la tâche OTA, en RAM interne (écriture Flash)
+#define OTA_TASK_PRIO        4
+#define OTA_HTTP_TIMEOUT_MS  15000      // < TWDT (30 s) : un appel bloqué ne déclenche pas la panique
+#define OTA_HTTP_BUF         4096       // tampon de réception et d'écriture OTA, en RAM interne
+#define OTA_RESTART_DELAY_MS 2000       // laisse partir l'ack MQTT avant le redémarrage
+
 // --- modem 4G A7670E (F3, F4) : câblage et liaison ---
 #define MODEM_UART           1          // UART_NUM_1
 #define MODEM_TX             4          // GPIO4 de l'ESP32 -> RX du modem

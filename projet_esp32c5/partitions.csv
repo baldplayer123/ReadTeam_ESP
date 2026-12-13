@@ -1,6 +1,21 @@
-# Flash 16 Mo (ESP32-C5-WROOM-1 N16R8) ; l'espace libre permettra d'ajouter des partitions OTA
-# Name,   Type, SubType,  Offset, Size
-nvs,      data, nvs,      ,       0x6000
-phy_init, data, phy,      ,       0x1000
-factory,  app,  factory,  ,       3M
-coredump, data, coredump, ,       64K
+# Flash 16 Mo (ESP32-C5-WROOM-1 N16R8) : table dual OTA (mise à jour par 4G, rollback automatique).
+# Deux emplacements d'application de 3 Mo : l'OTA écrit dans celui qui ne tourne pas, otadata
+# mémorise la séquence et l'état (VALID / PENDING_VERIFY / INVALID / ABORTED) du dernier boot.
+# Offsets explicites (applications alignées sur 64 Ko, données sur 4 Ko) :
+#   nvs       0x009000 - 0x00EFFF  24 Ko  réglages (F13) et compteur de démarrages
+#   phy_init  0x00F000 - 0x00FFFF   4 Ko  calibration RF
+#   otadata   0x011000 - 0x012FFF   8 Ko  deux entrées de sélection (séquence + état)
+#   ota_0     0x020000 - 0x31FFFF   3 Mo  application
+#   ota_1     0x320000 - 0x61FFFF   3 Mo  application (cible de la mise à jour)
+#   coredump  0x620000 - 0x62FFFF  64 Ko  vidage après panique (CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+# Reste libre : 0x630000 - 0xFFFFFF (9,8 Mo) pour un futur LittleFS ou une image de secours.
+# Migration depuis l'ancienne table (factory) : elle demande un flash série (idf.py flash). Une mise
+# à jour OTA ne remplace que l'application, jamais la table de partitions. nvs et phy_init gardent
+# leur offset : les réglages (F13) et la calibration RF survivent au passage.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x6000
+phy_init, data, phy,      0xF000,   0x1000
+otadata,  data, ota,      0x11000,  0x2000
+ota_0,    app,  ota_0,    0x20000,  3M
+ota_1,    app,  ota_1,    0x320000, 3M
+coredump, data, coredump, 0x620000, 64K
