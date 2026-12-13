@@ -39,10 +39,12 @@ ce cadre ; voir les réserves dans `docs/TODO.md`.
 ```
 
 La session (position, scan Wi-Fi, scan BLE) est produite par la carte, mise en file hors ligne
-si besoin, puis publiée en WiGLE CSV 1.6 et en résumé JSON. Le C2 répond par les messages de
-commande (`scan`, `interval`, `status`, travaux radio). **Le module initie tout** : PPP, MQTT et
-publications ; son adresse 4G est privée (CGNAT), aucune connexion entrante n'est possible, et les
-commandes arrivent par l'abonnement MQTT du module, pas par un port ouvert.
+si besoin, puis publiée en WiGLE CSV 1.6 et en résumé JSON. Le C2 envoie les commandes `scan`,
+`interval`, `config`, `status`, `evil`, `deauth`, `pmkid`, `handshake`, `wps`, `pause`, `resume`,
+`sta` et `lan` (liste `ALLOWED_CMDS` de `server/web/app.py`) ; le firmware accepte en plus `ota`,
+non exposée par l'API. **Le module initie tout** : PPP, MQTT et publications ; son adresse 4G est
+privée (CGNAT), aucune connexion entrante n'est possible, et les commandes arrivent par
+l'abonnement MQTT du module, pas par un port ouvert.
 
 ## Matériel et versions
 
@@ -60,25 +62,30 @@ commandes arrivent par l'abonnement MQTT du module, pas par un port ouvert.
 
 ### 1. Firmware
 
+Dans un shell où `export.sh` d'ESP-IDF v6.3 a été sourcé :
+
 ```bash
 cd projet_esp32c5
 cp components/core/include/secrets.h.example components/core/include/secrets.h   # PIN SIM
 # les identifiants MQTT (MQTT_USER / MQTT_PASS) sont ajoutés par server/setup.sh
-esp-build release                                   # build-verify-release, -Werror
-idf.py -B build-verify-release -D SDKCONFIG=build-verify-release/sdkconfig flash monitor
+idf.py -B build-verify-release -D SDKCONFIG=build-verify-release/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.release" build
+idf.py -B build-verify-release -D SDKCONFIG=build-verify-release/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.release" flash monitor
 ```
 
-`esp-build` (release par défaut, `esp-build debug` pour la configuration debug) construit dans
-`build-verify-release/` ou `build-verify-debug/`. Les commandes `deauth` et `handshake` supposent
-en plus le contournement du filtre de trames brutes d'ESP-IDF, à appliquer une fois par
-installation d'ESP-IDF puis à recompiler :
+`esp-build` (release par défaut, `esp-build debug` pour la configuration debug) exécute la même
+commande de build et construit dans `build-verify-release/` ou `build-verify-debug/` ; cet
+utilitaire est propre au poste de développement et n'est pas versionné. Les commandes `deauth` et
+`handshake` supposent en plus le contournement du filtre de trames brutes d'ESP-IDF, à appliquer
+une fois par installation d'ESP-IDF, dans l'environnement ESP-IDF, puis à recompiler :
 
 ```bash
 python3 tools/patch_deauth.py          # --restore pour revenir à la bibliothèque d'origine
 ```
 
 Les réglages vivent dans `components/core/include/app_config.h` ; les tables de partitions et les
-options de build sont décrites plus bas.
+options de build sont décrites dans `docs/cahier-des-charges.md`.
 
 ### 2. Serveur en local
 
@@ -97,15 +104,18 @@ distribués et ne complète que la PKI manquante.
 
 ```bash
 cd server
-./setup.sh                             # si ce n'est pas déjà fait
+./setup.sh                             # si ce n'est pas déjà fait (dans nix-shell)
 ./deploy.sh [clé_ssh] [utilisateur@hôte] [dossier_distant]
-# sur le VPS, dans le dossier extrait :
-bash remote-setup.sh
+# sur le VPS, dans le dossier distant ($REMOTE_PATH de deploy.sh) :
+tar -xzf wardrive-server.tar.gz
+bash remote-setup.sh                   # Docker et sudo requis
 ```
 
 Le site écoute sur `127.0.0.1:8000` ; il se consulte depuis le poste par un tunnel SSH
 (`ssh -N -L 8000:127.0.0.1:8000 …`). Le broker expose 1883 en clair (démonstration) et 8883 en
-TLS ; `remote-setup.sh` ne recrée le broker que si sa configuration ou ses certificats changent.
+TLS ; le firmware livré se connecte en clair sur 1883 tant que `CONFIG_APP_MQTT_TLS` n'est pas
+activé. `remote-setup.sh` ne recrée le conteneur du broker (`wardrive-mosquitto`) que si sa
+configuration, ses comptes/ACL ou ses certificats changent ; le site tourne dans `wardrive-web`.
 
 ## État réel des fonctionnalités
 
@@ -130,8 +140,8 @@ la carte avec un résultat consigné.
 | Capture Handshake (`WPA*02*`) | Implémenté, capture obtenue | artefact `WPA*02*` capturé et affiché sur l'AP de test ; **validation `hashcat -m 22000` à consigner** |
 | WPS passif | Implémenté, non testé | lecture de l'IE 221 (fabricant, modèle, verrouillage), aucune émission, aucune association |
 | Inventaire LAN en mode STA | Implémenté, non testé | ARP borné à /24 et sondage TCP, seul un résumé JSON remonte |
-| TLS MQTT | Codé, non déployé | `CONFIG_APP_MQTT_TLS` et listener 8883 prêts ; désactivé par défaut, le firmware parle en clair sur 1883 |
-| OTA par 4G | Codé, non déployé | partitions dual OTA et commande `ota` ; **aucun hôte d'artefact** (`OTA_URL_HOST` vaut `ota.redteam.example`) |
+| TLS MQTT | Codé, non déployé | `CONFIG_APP_MQTT_TLS` et listener 8883 déclarés ; désactivé par défaut, le firmware parle en clair sur 1883 |
+| OTA par 4G | Codé, non déployé | partitions dual OTA et commande `ota` côté firmware, absente de `ALLOWED_CMDS` ; **aucun hôte d'artefact** (`OTA_URL_HOST` vaut `ota.redteam.example`) |
 | HMAC des commandes C2 | Codé, non déployé | branche `feat/p3-cmd-hmac`, **non fusionnée** dans le tronc |
 | Tunnel NAT 4G | Écarté | prototype testé puis retiré : trafic chiffré de bout en bout, conflit avec le portail captif, débit UART insuffisant |
 
@@ -167,18 +177,20 @@ l'autre ; leur recette détaillée est dans `docs/TODO.md` et `docs/journal.md`.
   connexions sortantes et par l'abonnement MQTT.
 - **PMKID dépendant de l'AP** : la capture n'aboutit que si l'AP annonce le KDE PMKID `00:0F:AC`
   type 4 dans son M1 ; Hostapd 2.11 en `wpa_key_mgmt=WPA-PSK` ne le fait pas.
-- **Une seule radio** : Wi-Fi et BLE ne peuvent pas scanner en même temps ; l'arbitre
-  (`control/radio.c`) sérialise scans et travaux, une seule session à la fois.
-- **PSRAM non chiffrée** sur le C5 révision v1.0 : aucune donnée sensible n'y est stockée ; les
-  secrets restent dans `secrets.h` et `server/secrets.env`, hors dépôt.
+- **Une seule radio Wi-Fi** : l'arbitre (`control/radio.c`) sérialise les scans et les travaux
+  radio, un seul à la fois, et une session enchaîne le scan Wi-Fi puis le scan BLE. La 4G, sur
+  l'UART, reste indépendante.
+- **PSRAM non chiffrée** sur le C5 révision v1.0 : aucune donnée sensible n'y est stockée
+  durablement (les tampons TLS y passent, pas les secrets persistants) ; les secrets restent dans
+  `secrets.h` et `server/secrets.env`, hors dépôt.
 - **Deauth/Handshake** : l'émission de trames brutes exige de patcher la bibliothèque Wi-Fi
   d'ESP-IDF (`tools/patch_deauth.py`), à refaire après chaque réinstallation d'ESP-IDF.
 
 ## Documentation
 
 - `docs/cahier-des-charges.md` — exigences F0 à F15, tests d'acceptation, configuration de build.
-- `docs/journal.md` — relevés de tests, mesures de RAM, incidents et corrections.
-- `docs/TODO.md` — travaux restants, décisions ouvertes, perspectives V2.
+- `docs/journal.md` — mesures et relevés de tests (RAM, durées), incidents et corrections.
+- `docs/TODO.md` — reste à faire, décisions ouvertes et perspectives V2.
 - `server/README.md` — topics MQTT, commandes du C2, TLS, exploitation du VPS.
 
 Aucun secret n'est versionné : identifiants du broker, PIN SIM, mots de passe et clés privées
