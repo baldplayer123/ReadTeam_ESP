@@ -97,12 +97,61 @@ function log(msg, kind = "") {
   host.scrollTop = host.scrollHeight;
 }
 
+const DL_LABEL = "Télécharger";
+
+// Type Hashcat 22000 déduit du préfixe du hash (WPA*01* = PMKID, WPA*02* = handshake).
+function hash22000Type(val) {
+  if (val.startsWith("WPA*01*")) return "pmkid";
+  if (val.startsWith("WPA*02*")) return "handshake";
+  return "";
+}
+
+// Nom de fichier sain : base alphanumérique (tirets/soulignés) + type de hash.
+function hash22000Name(target, type) {
+  const base = String(target ?? "")
+    .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^[-_]+/, "")
+    .slice(0, 40)
+    .replace(/[-_]+$/, "");
+  return `${base || "capture"}-${type}.22000`;
+}
+
+// Télécharge exactement la ligne Hashcat 22000 (hash + retour à la ligne, rien d'autre).
+function downloadHash22000(val, target, btn) {
+  const name = hash22000Name(target, hash22000Type(val));
+  const blob = new Blob([`${val}\n`], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.rel = "noopener";
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // Révocation différée : certains navigateurs annulent le téléchargement si l'URL part trop tôt.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (!btn) return name;
+  const label = btn.querySelector(".dl-label");
+  btn.classList.add("done");
+  if (label) label.textContent = "Téléchargé";
+  clearTimeout(btn._dlTimer);
+  btn._dlTimer = setTimeout(() => {
+    btn.classList.remove("done");
+    if (label) label.textContent = DL_LABEL;
+  }, 1300);
+  return name;
+}
+
 // Met en avant un artefact copiable (identifiants portail, hash Hashcat…).
-function addArtifact({ label, value, sub = "", kind = "" }) {
+// `target` (SSID ou BSSID) ne sert qu'au nom de fichier des hash WPA*01*/WPA*02*.
+function addArtifact({ label, value, sub = "", kind = "", target = "" }) {
   if (!cur || value == null || value === "") return;
   const val = String(value);
   if (cur.artifacts.some((a) => a.value === val)) return;
-  cur.artifacts.push({ label, value: val, sub, kind });
+  cur.artifacts.push({ label, value: val, sub, kind, target });
+  const hashType = hash22000Type(val);
   const host = modal.querySelector("#job-artifact-list");
   const item = el(`<div class="ja-item ${kind}">
     <div class="ja-meta">
@@ -111,12 +160,19 @@ function addArtifact({ label, value, sub = "", kind = "" }) {
     </div>
     <div class="ja-value">
       <code class="ja-code">${esc(val)}</code>
-      <button type="button" class="btn sm ja-copy" title="Copier la valeur">
-        <span class="copy-label">Copier</span>
-      </button>
+      <div class="ja-actions">
+        <button type="button" class="btn sm ja-copy" title="Copier la valeur">
+          <span class="copy-label">Copier</span>
+        </button>
+        ${hashType ? `<button type="button" class="btn sm ja-dl" title="Télécharger le fichier .22000 (hashcat -m 22000)">
+          <span class="dl-label">${DL_LABEL}</span>
+        </button>` : ""}
+      </div>
     </div>
   </div>`);
   item.querySelector(".ja-copy").addEventListener("click", (e) => copyToClipboard(val, e.currentTarget));
+  const dl = item.querySelector(".ja-dl");
+  if (dl) dl.addEventListener("click", (e) => downloadHash22000(val, target, e.currentTarget));
   host.appendChild(item);
   modal.querySelector("#job-artifacts").hidden = false;
 }
@@ -293,9 +349,10 @@ function onAck(a) {
         value: p.hc22000,
         sub: [p.ssid ? `SSID « ${p.ssid} »` : "", p.bssid ? `BSSID ${p.bssid}` : ""].filter(Boolean).join(" · "),
         kind: "ok",
+        target: p.ssid || p.bssid || "",
       });
       log(`PMKID capturé — ${cible}`, "ok");
-      log("Hash WPA*01* prêt à copier (hashcat -m 22000).");
+      log("Hash WPA*01* prêt à copier ou à télécharger (.22000).");
       setResult("ok", "PMKID capturé — hash WPA*01*");
       setState("ok", "Capturé");
     } else {
@@ -325,9 +382,10 @@ function onAck(a) {
       value: p.hash,
       sub: [`BSSID ${p.bssid ?? "?"}`, `client ${p.sta ?? "?"}`].join(" · "),
       kind: "ok",
+      target: p.ssid || p.bssid || "",
     });
     log(`Handshake capturé — BSSID ${p.bssid} · client ${p.sta}`, "ok");
-    log("Hash WPA*02* prêt à copier (hashcat -m 22000).");
+    log("Hash WPA*02* prêt à copier ou à télécharger (.22000).");
     setResult("ok", "Handshake capturé — hash WPA*02*");
     setState("ok", "Capturé");
     return;

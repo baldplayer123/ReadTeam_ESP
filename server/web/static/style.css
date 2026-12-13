@@ -1114,8 +1114,9 @@ table.data tbody tr:focus-within .copy-btn { opacity: 1; }
   font-family: var(--mono); font-size: 11px; color: var(--fg-strong);
   overflow-x: auto; white-space: nowrap; user-select: all;
 }
-.ja-copy { flex-shrink: 0; }
-.ja-copy.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.ja-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.ja-copy, .ja-dl { flex-shrink: 0; }
+.ja-copy.done, .ja-dl.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
 .ja-copy.failed { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
 
 /* Poste de commandes : présets, formulaires et journal */
@@ -1209,5 +1210,5 @@ label.cfg-k { cursor: pointer; }
   .job-steps { flex-direction: column; }
   .job-steps .js-label { white-space: normal; }
   .ja-value { flex-direction: column; align-items: stretch; }
-  .ja-copy { align-self: flex-end; }
+  .ja-actions { align-self: flex-end; }
 }
