@@ -9,7 +9,7 @@ SSH_KEY="${1:-$HOME/.ssh/vps_ovh_file}"
 HOST="${2:-debian@151.80.87.13}"
 REMOTE_PATH="${3:-/home/debian/wardrive}"
 
-for f in secrets.env mqtt/passwd mqtt/acl; do
+for f in secrets.env mqtt/passwd mqtt/acl mqtt/ca.crt mqtt/server.crt mqtt/server.key; do
     [ -f "$f" ] || { echo "Manquant : $f (lancez ./setup.sh)" >&2; exit 1; }
 done
 rm -rf web/__pycache__ web/.venv

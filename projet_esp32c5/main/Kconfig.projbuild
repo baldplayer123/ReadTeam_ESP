@@ -3,6 +3,20 @@ menu "Application"
         bool "Tests unitaires au démarrage"
         default n
 
+    config APP_MQTT_TLS
+        bool "MQTT chiffré (TLS, port 8883)"
+        default n
+        help
+            G-08 / F11-06 : le client MQTT se connecte en mqtts://…:8883 et
+            vérifie le certificat du broker avec la CA locale embarquée
+            (components/cloud/certs/ca.crt, EMBED_TXTFILES, générée par
+            server/setup.sh). Sans ce fichier, la vérification retombe sur le
+            bundle de CA d'ESP-IDF (broker à certificat public uniquement).
+
+            Désactivé par défaut : le broker de démonstration n'écoute qu'en
+            clair sur 1883, et le module doit rester flashable sans toucher au
+            VPS. Le transport SSL d'esp-mqtt reste compilé dans les deux cas.
+
     config APP_LOG_DEBUG_TAGS
         string "TAGs passés en DEBUG au démarrage (séparés par des virgules)"
         default ""

@@ -10,6 +10,17 @@
 #include "cloud.h"
 #include "cloud_priv.h"
 
+// G-08 / F11-06 : broker vérifié par la CA locale (components/cloud/certs/ca.crt), embarquée dans
+// l'image par EMBED_TXTFILES (certs/ca.crt, générée par server/setup.sh, jamais versionnée).
+// Sans ce fichier, CMakeLists.txt laisse le code sur le bundle de CA d'ESP-IDF.
+#if CONFIG_APP_MQTT_TLS
+#include "esp_crt_bundle.h"
+#ifdef CLOUD_EMBED_CA
+extern const uint8_t ca_crt_start[] asm("_binary_ca_crt_start");
+extern const uint8_t ca_crt_end[] asm("_binary_ca_crt_end");
+#endif
+#endif
+
 // F11 : client MQTT par-dessus PPP. esp-mqtt gère TCP, keepalive, reconnexion et outbox dans sa
 // propre tâche ; on ne fait que réagir aux événements. Le handler tourne dans la tâche MQTT, dont
 // la pile est en PSRAM (CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY) : ni commande AT, ni attente,
@@ -303,7 +314,16 @@ esp_err_t cloud_start(void)
     ESP_RETURN_ON_ERROR(esp_timer_create(&tcfg, &s_retry_timer), TAG, "minuteur de reconnexion");
     const esp_mqtt_client_config_t cfg = {
         .broker.address.uri = MQTT_URI,
-        // TLS (F11-06) : URI en mqtts://…:8883 et .broker.verification.* (plus tard)
+#if CONFIG_APP_MQTT_TLS
+        // Certificat du broker vérifié : chaîne complète CA -> serveur, et nom d'hôte (SAN du
+        // certificat : IP du VPS et nom DNS, voir server/setup.sh).
+#ifdef CLOUD_EMBED_CA
+        .broker.verification.certificate = (const char *)ca_crt_start,
+        .broker.verification.certificate_len = (size_t)(ca_crt_end - ca_crt_start),
+#else
+        .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
+#endif
+#endif
         .credentials.client_id = DEVICE_ID,                 // unique sur le broker (F11-01)
 #ifdef MQTT_USER
         .credentials.username = MQTT_USER,                  // secrets.h, hors dépôt
@@ -329,6 +349,14 @@ esp_err_t cloud_start(void)
     ESP_LOGI(TAG, "client MQTT démarré : %s, id %s, utilisateur %s", MQTT_URI, DEVICE_ID, MQTT_USER);
 #else
     ESP_LOGW(TAG, "client MQTT démarré SANS identifiants (MQTT_USER absent de secrets.h) : %s", MQTT_URI);
+#endif
+#if CONFIG_APP_MQTT_TLS
+#ifdef CLOUD_EMBED_CA
+    ESP_LOGI(TAG, "TLS actif : certificat du broker vérifié par la CA embarquée (certs/ca.crt)");
+#else
+    ESP_LOGW(TAG, "TLS actif SANS CA embarquée (certs/ca.crt absent) : vérification par le bundle "
+             "d'ESP-IDF, un broker à CA locale sera refusé");
+#endif
 #endif
     return cloud_task_start();                                  // F12 : envoi des sessions
 }

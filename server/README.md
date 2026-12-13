@@ -33,7 +33,8 @@ radio au scan à la fin, avec ou sans succès.
 À ne pas confondre avec l'ack `{"cmd":"capture","ssid":…,"user":…,"pass":…}` publié par la page
 factice du portail Evil Twin (`evil`) : ce sont des identifiants soumis, pas un hash WPA.
 
-- `mqtt/` : Mosquitto, mot de passe + ACL par compte, **sans TLS** pour l'instant (port 1883).
+- `mqtt/` : Mosquitto, mot de passe + ACL par compte, **deux listeners** : 1883 en clair (démonstration)
+  et 8883 en TLS (voir « TLS » ci-dessous).
 - `web/` : FastAPI + paho-mqtt + SQLite ; page `static/` qui se met à jour seule (fetch toutes les 5 s).
 - `tools/fake_device.py` : faux module (mêmes formats) pour tester sans la carte.
 - Fiche du module : le serveur envoie `{"cmd":"status"}` à chaque `online` puis toutes les `STATUS_POLL_S`
@@ -50,22 +51,83 @@ factice du portail Evil Twin (`evil`) : ce sont des identifiants soumis, pas un 
   Purge des données : `POST /api/data/clear` (`scope` = `captures` | `commands` | `all`, `confirm` = `EFFACER`).
   Assets front vendorisés dans `web/static/vendor/` (démo hors ligne) ; CSP et rate-limit sur `/api/cmd`.
 
-- `remote-setup.sh` ne recrée le broker que si `mosquitto.conf`, `acl` ou `passwd` ont changé : redéployer
-  le site seul ne déconnecte pas le module.
+- `remote-setup.sh` ne recrée le broker que si `mosquitto.conf`, `acl`, `passwd` ou les certificats ont
+  changé : redéployer le site seul ne déconnecte pas le module.
 
-Fichiers générés, jamais versionnés : `secrets.env`, `device.env`, `mqtt/passwd`, `data/`.
+Fichiers générés, jamais versionnés : `secrets.env`, `device.env`, `mqtt/passwd`, `pki/`,
+`mqtt/*.crt`, `mqtt/*.key`, `data/`.
 
 ```
 cd server && nix-shell
-./setup.sh                 # comptes MQTT + compte du site ; ajoute MQTT_USER/MQTT_PASS au secrets.h du firmware
+./setup.sh                 # comptes MQTT + compte du site + PKI TLS ; ajoute MQTT_USER/MQTT_PASS au secrets.h
 ./run-local.sh             # essai sur le PC : http://localhost:8000
 python tools/fake_device.py          # autre terminal (nix-shell) : faux module
 ./deploy.sh                # envoi sur le VPS, puis sur le VPS : bash remote-setup.sh
 ```
 
-Sur le VPS, seul MQTT (1883) est ouvert sur Internet ; le site écoute sur 127.0.0.1:8000 et se consulte
-par un tunnel SSH depuis le PC :
+`setup.sh` est idempotent : relancé avec un `secrets.env` existant, il ne retouche ni les comptes ni
+les mots de passe déjà distribués, et complète seulement la PKI TLS si elle manque (utile sur une
+installation faite avant l'ajout du TLS — les certificats partent ensuite avec `./deploy.sh`).
+
+Sur le VPS, MQTT (1883 en clair, 8883 en TLS) est ouvert sur Internet ; le site écoute sur
+127.0.0.1:8000 et se consulte par un tunnel SSH depuis le PC :
 
     ssh -N -L 8000:127.0.0.1:8000 -i ~/.ssh/vps_ovh_file debian@151.80.87.13   # puis http://localhost:8000
 
-Sans TLS, les mots de passe MQTT circulent en clair (le site, lui, passe dans le tunnel chiffré).
+Sans TLS, les mots de passe MQTT circulent en clair (le site, lui, passe dans le tunnel chiffré) :
+voir la section TLS ci-dessous pour activer `mqtts://` côté module.
+
+## TLS de la liaison MQTT (G-08 / F11-06)
+
+La liaison module → broker peut être chiffrée sans rien changer à l'exploitation actuelle : le TLS
+est une **option de compilation du firmware** (`CONFIG_APP_MQTT_TLS`, désactivée par défaut) et un
+**listener supplémentaire** côté Mosquitto. Le firmware par défaut continue donc de parler au broker
+en clair sur 1883 ; le chemin TLS est compilé, testable et prêt.
+
+### Ce que fait `setup.sh` (PKI locale, hors dépôt)
+
+| Fichier | Rôle | Destination |
+| --- | --- | --- |
+| `pki/ca.key` | clé privée de la CA (4096 bits) | reste sur le PC, **jamais déployée ni versionnée** |
+| `pki/ca.crt` | certificat de la CA (10 ans) | `mqtt/ca.crt` (côté broker) **et** `projet_esp32c5/components/cloud/certs/ca.crt` (embarqué) |
+| `pki/server.key` / `server.crt` | certificat serveur (825 jours), `CN` + `SAN` = IP du VPS et nom DNS | `mqtt/server.key` et `mqtt/server.crt` |
+
+Variables d'environnement acceptées : `MQTT_TLS_IP` (défaut `151.80.87.13`, l'hôte de `MQTT_URI`)
+et `MQTT_TLS_DNS` (défaut `esp.bald123.com`). Le SAN porte **l'IP** : le module se connecte à
+`151.80.87.13`, pas au CN. Un certificat existant n'est jamais régénéré — le remplacer
+manuellement oblige à reflasher les cartes, la CA embarquée n'étant plus la même.
+
+### Broker : `mqtt/mosquitto.conf`
+
+- `listener 1883` : conservé (démonstration). Pour le fermer depuis Internet une fois le module en
+  TLS, le remplacer par `listener 1883 127.0.0.1` : le site web garde son accès local (Docker en
+  `--network host`) et le port n'est plus joignable de l'extérieur.
+- `listener 8883` : `cafile ca.crt`, `certfile server.crt`, `keyfile server.key`, `tls_version tlsv1.2`.
+  Les options qui suivent un `listener` ne valent que pour lui ; `password_file` et `acl_file`, eux,
+  s'appliquent aux deux listeners (mêmes comptes).
+- `remote-setup.sh` ouvre **1883 et 8883/tcp** dans ufw et inclut les certificats dans l'empreinte qui
+décide de recréer le broker (un certificat renouvelé est donc pris en compte au redéploiement).
+
+Vérification depuis le PC, une fois le VPS à jour (dans `server/`) :
+
+    openssl s_client -connect 151.80.87.13:8883 -CAfile pki/ca.crt -verify_return_error </dev/null
+    mosquitto_pub -h 151.80.87.13 -p 8883 --cafile pki/ca.crt \
+        -u server -P "$MQTT_PASSWORD" -t test -m ok
+
+### Firmware : `CONFIG_APP_MQTT_TLS`
+
+1. `server/setup.sh` a déposé `components/cloud/certs/ca.crt` (hors dépôt, ignoré par git).
+   `components/cloud/CMakeLists.txt` l'embarque avec `EMBED_TXTFILES` et définit `CLOUD_EMBED_CA`.
+   Sans ce fichier, la compilation passe et `mqtt.c` retombe sur le bundle de CA d'ESP-IDF (inutile
+   avec une CA privée) : un avertissement le signale au démarrage.
+2. Activer l'option : `idf.py menuconfig` → *Application* → **« MQTT chiffré (TLS, port 8883) »**,
+   ou `CONFIG_APP_MQTT_TLS=y` dans le `sdkconfig` du build.
+3. `app_config.h` passe alors `MQTT_URI` en `mqtts://151.80.87.13:8883` ; `mqtt.c` renseigne
+   `.broker.verification.certificate` (+ `certificate_len`) et laisse esp-tls vérifier la chaîne et
+   le nom d'hôte (SAN IP du certificat).
+4. `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y` (sdkconfig.defaults, actif dans tous les builds) place les
+   contextes et tampons mbedTLS en PSRAM, comme la tâche et l'outbox esp-mqtt. La pile de la tâche
+   MQTT reste en PSRAM : le handler ne doit toujours **ni écrire en flash/NVS ni bloquer**.
+
+Le transport SSL d'esp-mqtt (`CONFIG_MQTT_TRANSPORT_SSL`) reste compilé même option désactivée :
+seul le schéma de `MQTT_URI` change, la démo sur 1883 n'est pas impactée par un build TLS.

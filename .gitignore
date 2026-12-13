@@ -27,6 +27,9 @@ server/mqtt/passwd
 server/mqtt/*.key
 server/mqtt/*.crt
 server/data/
+# PKI TLS locale (G-08 / F11-06) : la CA privée ne quitte jamais la machine qui l'a générée
+server/pki/
+projet_esp32c5/components/cloud/certs/
 
 # Fichiers d échange de vim
 *.swp

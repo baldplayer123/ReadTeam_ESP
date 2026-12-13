@@ -4,8 +4,18 @@
 
 // --- identité / cloud (F11-F13) ---
 #define DEVICE_ID            "esp32c5-01"
-#define MQTT_URI             "mqtt://151.80.87.13:1883"     // broker du VPS (server/) ; sans TLS pour l'instant
-                                                            // MQTT_USER / MQTT_PASS : secrets.h (server/setup.sh)
+// G-08 / F11-06 : chiffrement de la liaison MQTT, activable par Kconfig
+// (menuconfig -> Application -> « MQTT chiffré (TLS, port 8883) », CONFIG_APP_MQTT_TLS).
+// Désactivé par défaut : le broker de démonstration n'écoute encore qu'en clair sur 1883, et un
+// module reflashé sans changer le VPS doit continuer à publier. Avec CONFIG_APP_MQTT_TLS=y, le
+// client se connecte en mqtts://…:8883 et vérifie le certificat du broker (CA locale embarquée,
+// components/cloud/certs/ca.crt, générée par server/setup.sh).
+// MQTT_USER / MQTT_PASS : secrets.h (server/setup.sh)
+#if CONFIG_APP_MQTT_TLS
+#define MQTT_URI             "mqtts://151.80.87.13:8883"    // listener TLS de server/mqtt/mosquitto.conf
+#else
+#define MQTT_URI             "mqtt://151.80.87.13:1883"     // listener clair (démonstration)
+#endif
 #define MQTT_KEEPALIVE_S     60         // F11-01 ; LWT publié après 1,5 × keepalive
 #define MQTT_RECONNECT_MS    10000      // F11-01 : nouvel essai toutes les 10 s
 #define MQTT_NET_TIMEOUT_MS  10000

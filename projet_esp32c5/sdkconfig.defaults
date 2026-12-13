@@ -120,3 +120,13 @@ CONFIG_MQTT_BUFFERS_ON_EXTERNAL_MEMORY=y
 CONFIG_MQTT_USE_CUSTOM_CONFIG=y
 CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY=y
 CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
+
+# --- TLS MQTT (G-08 / F11-06) ---
+# mbedTLS alloue ses contextes de session et ses tampons (16 Ko par session) en PSRAM, comme
+# esp-mqtt : la RAM interne reste pour le Wi-Fi/BLE et la pile PPP. Sans effet tant que TLS n'est
+# pas utilisé (OTA excepté, qui profite du même gain).
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# Le chiffrement de la liaison MQTT s'active par menuconfig (Application -> « MQTT chiffré ») :
+# il suppose un broker à jour (server/setup.sh + remote-setup.sh) avec un listener 8883. Laissé
+# désactivé ici pour que le firmware par défaut parle au broker de démonstration en clair.
+# CONFIG_APP_MQTT_TLS is not set
