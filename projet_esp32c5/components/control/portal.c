@@ -359,10 +359,23 @@ static esp_err_t ap_dns_set(esp_netif_t *ap, esp_netif_dns_type_t type, const es
 }
 
 // Option 6 du serveur DHCP : OFFER_DNS. À 0, lwIP annonce l'IP du SoftAP (DNS captif).
+// esp_netif_dhcps_option() exige l'arrêt du serveur DHCP avant modification.
 static esp_err_t ap_dns_offer(esp_netif_t *ap, bool enable)
 {
     uint8_t on = enable ? 1 : 0;
-    return esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &on, sizeof on);
+    esp_netif_dhcp_status_t st = ESP_NETIF_DHCP_INIT;
+    bool was_started = (esp_netif_dhcps_get_status(ap, &st) == ESP_OK && st == ESP_NETIF_DHCP_STARTED);
+    if (was_started) {
+        (void)esp_netif_dhcps_stop(ap);
+    }
+    esp_err_t e = esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &on, sizeof on);
+    if (was_started) {
+        esp_err_t rs = esp_netif_dhcps_start(ap);
+        if (e == ESP_OK) {
+            e = rs;
+        }
+    }
+    return e;
 }
 
 static bool upstream_dns(esp_ip4_addr_t *out, bool *from_ppp)
