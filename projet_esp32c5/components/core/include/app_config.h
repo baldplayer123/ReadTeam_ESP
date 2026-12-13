@@ -151,10 +151,21 @@
 // --- travail pmkid ---
 #define PMKID_TIMEOUT_S      15         // fenêtre d'écoute de l'EAPOL M1 après l'association
 #define PMKID_TIMEOUT_MAX_S  60         // durée maximale d'un travail pmkid
-#define PMKID_POLL_MS        100        // pas d'attente du drapeau de capture
 #define PMKID_FAKE_PASS      "pmkid-lab-only"   // mot de passe factice (jamais vérifié dans M1)
 #define PMKID_LEN            16         // PMKID : KDE constructeur OUI 00:0F:AC type 4
-#define PMKID_HC22000_LEN    160        // ligne Hashcat 22000 « WPA*01*… »
+
+// --- écoute EAPOL (pmkid, handshake, capture unifiée) ---
+#define EAPOL_CHANNEL_RETRY     20      // tentatives de esp_wifi_set_channel() (scan en cours)
+#define EAPOL_CHANNEL_RETRY_MS  50      // écart entre deux tentatives
+#define EAPOL_CONNECT_RETRY     3       // tentatives d'association avec le mot de passe factice
+#define EAPOL_M1_SLOTS          4       // M1 mémorisés en parallèle (un par client reconnecté)
+#define EAPOL_HASH_MAX          HANDSHAKE_HASH_MAX   // ligne Hashcat 22000 (PMKID ou handshake)
+
+// --- travail capture WPA2 unifiée (PMKID puis handshake) ---
+#define CAPTURE_TIMEOUT_S    30         // fenêtre totale : PMKID puis handshake
+#define CAPTURE_MAX_S        60         // durée maximale demandée par le C2 (bornage)
+#define CAPTURE_MARGIN_S     6          // marge de l'échéance radio (canal, promiscuous, formatage)
+#define PMKID_PHASE_S        5          // fenêtre PMKID avant le repli handshake (aucun client coupé)
 #define CLOUD_TASK_STACK     4096
 #define CLOUD_TASK_PRIO      3
 

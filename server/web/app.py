@@ -174,7 +174,7 @@ def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
 
 
 ALLOWED_CMDS = ("scan", "interval", "config", "status", "evil", "deauth", "pmkid", "handshake",
-                "pause", "resume", "sta")
+                "capture", "pause", "resume", "sta")
 
 
 class Command(BaseModel):
@@ -241,7 +241,7 @@ def command(c: Command):
         payload["dur"] = c.dur if c.dur else 15
         if c.sta:
             payload["sta"] = c.sta.lower()
-    elif c.cmd in ("pmkid", "handshake"):
+    elif c.cmd in ("pmkid", "handshake", "capture"):
         if not c.bssid or not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", c.bssid):
             raise HTTPException(400, "BSSID invalide (aa:bb:cc:dd:ee:ff)")
         if c.ch is None or not (1 <= c.ch <= 196):
@@ -253,7 +253,8 @@ def command(c: Command):
         payload["bssid"] = c.bssid.lower()
         payload["ssid"] = c.ssid
         payload["ch"] = c.ch
-        payload["dur"] = c.dur if c.dur else (15 if c.cmd == "pmkid" else 20)
+        # « capture » : PMKID d'abord puis repli handshake, donc la fenêtre la plus longue.
+        payload["dur"] = c.dur if c.dur else {"pmkid": 15, "handshake": 20, "capture": 30}[c.cmd]
     elif c.cmd == "evil":
         dur = c.dur if c.dur and 0 < c.dur <= 86400 else 600
         payload["dur"] = dur
