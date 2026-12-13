@@ -16,6 +16,11 @@ esp_err_t cellular_sync_after_power_cycle(void);
 // Mise en route complète : sync(), SIM, signal, enregistrement, passage en CMUX + PPP.
 esp_err_t cellular_bring_up(esp_err_t (*sync)(void), int reg_timeout_s);
 
+// Lit l'état de la SIM et envoie le PIN si la carte le demande. Bloquant (jusqu'à MODEM_SIM_WAIT_S
+// puis MODEM_PIN_WAIT_S). Un PIN déjà refusé n'est jamais renvoyé (protection PUK) : l'appel
+// échoue alors tout de suite. Utilisé au démarrage (modem.c) et par la récupération (recovery.c).
+esp_err_t cellular_sim_unlock(void);
+
 // Attend l'enregistrement LTE (CEREG 1 ou 5) ; ESP_ERR_TIMEOUT sans couverture.
 esp_err_t cellular_wait_registered(int timeout_s, bool log_errors);
 

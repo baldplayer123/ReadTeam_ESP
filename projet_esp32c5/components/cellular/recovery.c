@@ -17,6 +17,8 @@ static int64_t  s_lost_us;          // début de la perte d'IP (0 : connecté)
 static int64_t  s_next_us;          // prochain essai
 static int      s_fail;             // essais depuis la perte
 static int      s_hw_resets_seq;    // redémarrages matériels consécutifs sans retour de l'IP
+static int      s_sim_fail;         // essais consécutifs avec SIM pas prête (lien 4G jamais établi)
+static int      s_sim_resets;       // redémarrages matériels déclenchés par la SIM
 static uint32_t s_reconnects;       // relances PPP (F4-06)
 static uint32_t s_hw_resets;        // redémarrages matériels du modem (F4-06)
 
@@ -46,6 +48,70 @@ static void leave_data_mode(esp_modem_dce_t *dce)
     }
 }
 
+// ---------------------------------------------------------------------------
+// SIM : quand cellular_start() s'est arrêté sur un déverrouillage raté (SIM absente, SIM busy,
+// PIN refusé), le modem répond à AT et n'a plus d'IP : sans contrôle explicite, la supervision
+// boucle sur « pas de couverture » en relançant le CMUX sans jamais retenter la SIM (F4).
+// ---------------------------------------------------------------------------
+
+typedef enum {
+    SIM_OK,         // SIM déverrouillée : l'essai peut continuer (enregistrement, CMUX)
+    SIM_LATER,      // pas prête : rien de plus à tenter avant le prochain essai
+    SIM_RESTARTED,  // modem redémarré et mise en route déjà relancée
+} sim_result_t;
+
+static sim_result_t try_sim(esp_modem_dce_t *dce)
+{
+    esp_modem_sim_pin_state_t st = ESP_MODEM_SIM_PIN_STATE_UNKNOWN;
+    esp_err_t err = esp_modem_read_pin_state(dce, &st);
+    if (err == ESP_OK && st == ESP_MODEM_SIM_PIN_STATE_READY) {
+        if (s_sim_fail != 0) {
+            ESP_LOGI(TAG, "SIM de nouveau prête après %d essai(s)", s_sim_fail);
+        }
+        s_sim_fail = 0;
+        return SIM_OK;
+    }
+
+    s_sim_fail++;
+    ESP_LOGW(TAG, "SIM pas prête (état %d, AT+CPIN? %s), échec %d", (int)st,
+             esp_err_to_name(err), s_sim_fail);
+
+    if (err == ESP_OK && st == ESP_MODEM_SIM_PIN_STATE_NEED_PUK) {
+        ESP_LOGE(TAG, "SIM bloquée en PUK : aucun déverrouillage automatique possible");
+        return SIM_LATER;                           // un redémarrage du modem n'y changerait rien
+    }
+    // Déverrouillage à retenter : la carte demande un PIN (rien ne se fera sans lui, y compris
+    // après un redémarrage), ou l'échec est récent (SIM pas encore initialisée quand
+    // cellular_start() a abandonné). Le PIN n'est jamais renvoyé s'il a été refusé (protection PUK).
+    bool retry_unlock = (err == ESP_OK && st == ESP_MODEM_SIM_PIN_STATE_NEED_PIN) ||
+                        s_sim_fail < RECOVERY_MAX_SIM_FAILS;
+    if (retry_unlock) {
+        if (cellular_sim_unlock() == ESP_OK) {
+            s_sim_fail = 0;
+            return SIM_OK;
+        }
+        return SIM_LATER;
+    }
+#if MODEM_PWRKEY >= 0
+    if (s_sim_resets < RECOVERY_MAX_HW_RESETS) {
+        ESP_LOGW(TAG, "SIM toujours pas prête : redémarrage matériel %d/%d",
+                 s_sim_resets + 1, RECOVERY_MAX_HW_RESETS);
+        s_sim_resets++;
+        s_sim_fail = 0;
+        cellular_power_cycle();
+        s_hw_resets++;                              // F4-06 : statistiques seulement, jamais esp_restart()
+        esp_err_t rerr = cellular_bring_up(cellular_sync_after_power_cycle, RECOVERY_REG_WAIT_S);
+        ESP_LOGI(TAG, "modem relancé : %s", esp_err_to_name(rerr));
+        return SIM_RESTARTED;
+    }
+    ESP_LOGE(TAG, "SIM toujours pas prête après %d redémarrages du modem : vérifier la carte",
+             s_sim_resets);
+#else
+    ESP_LOGE(TAG, "SIM pas prête et broche PWR non câblée : intervention manuelle nécessaire");
+#endif
+    return SIM_LATER;
+}
+
 static void try_recover(esp_modem_dce_t *dce)
 {
     leave_data_mode(dce);
@@ -65,6 +131,13 @@ static void try_recover(esp_modem_dce_t *dce)
 #else
         ESP_LOGE(TAG, "modem muet et broche PWR non câblée : coupure d'alimentation manuelle nécessaire");
 #endif
+        return;
+    }
+
+    // SIM avant réseau : sans carte déverrouillée, l'enregistrement ne peut pas aboutir et la
+    // relance du CMUX ne changerait rien (cellular_start() abandonné sur la SIM, F4).
+    sim_result_t sim = try_sim(dce);
+    if (sim != SIM_OK) {
         return;
     }
 
@@ -93,6 +166,8 @@ void cellular_supervise(void)
         s_lost_us = 0;
         s_fail = 0;
         s_hw_resets_seq = 0;
+        s_sim_fail = 0;
+        s_sim_resets = 0;
         return;
     }
     if (s_lost_us == 0) {

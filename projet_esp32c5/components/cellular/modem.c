@@ -174,7 +174,25 @@ static void pin_failed_store(bool failed)
     nvs_close(h);
 }
 
-static esp_err_t sim_unlock(void)
+// Motif exact d'un échec SIM : erreurs détaillées (+CME ERROR: SIM not inserted, SIM failure…),
+// état de la radio (CFUN=0 : radio coupée) puis état de la carte.
+// AT+CMEE=2 doit être envoyé avant les commandes en cause pour obtenir le motif et non "ERROR".
+static void sim_log_failure(const char *when, int state)
+{
+    char r[ESP_MODEM_C_API_STR_BUF_SIZE];
+    esp_err_t err = esp_modem_at(s_dce, "AT+CMEE=2", r, 2000);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "AT+CMEE=2 refusé (%s) : motif d'erreur SIM non détaillé", esp_err_to_name(err));
+    }
+    r[0] = '\0';
+    err = esp_modem_at(s_dce, "AT+CFUN?", r, 2000);
+    ESP_LOGE(TAG, "SIM %s : état %d, AT+CFUN? -> %s \"%s\"", when, state, esp_err_to_name(err), r);
+    r[0] = '\0';
+    err = esp_modem_at(s_dce, "AT+CPIN?", r, 2000);
+    ESP_LOGE(TAG, "SIM %s : AT+CPIN? -> %s \"%s\"", when, esp_err_to_name(err), r);
+}
+
+esp_err_t cellular_sim_unlock(void)
 {
     // Juste après son démarrage, le modem répond à AT avant que la SIM soit prête
     // (AT+CPIN? en erreur, « SIM busy ») : on réessaie quelques secondes.
@@ -195,10 +213,7 @@ static esp_err_t sim_unlock(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     if (err != ESP_OK || st == ESP_MODEM_SIM_PIN_STATE_UNKNOWN) {
-        char raw[ESP_MODEM_C_API_STR_BUF_SIZE] = { 0 };
-        esp_err_t raw_err = esp_modem_at(s_dce, "AT+CPIN?", raw, 2000);
-        ESP_LOGE(TAG, "SIM : état %d, AT+CPIN? -> %s, réponse \"%s\"", (int)st,
-                 esp_err_to_name(raw_err), raw);
+        sim_log_failure("absente ou illisible", (int)st);
     }
     ESP_RETURN_ON_ERROR(err, TAG, "SIM absente ou illisible après %d s (AT+CPIN?)", MODEM_SIM_WAIT_S);
 
@@ -210,9 +225,11 @@ static esp_err_t sim_unlock(void)
         break;
     case ESP_MODEM_SIM_PIN_STATE_NEED_PUK:
         ESP_LOGE(TAG, "SIM bloquée : code PUK requis");
+        sim_log_failure("bloquée en PUK", (int)st);
         return ESP_ERR_INVALID_STATE;
     default:
         ESP_LOGE(TAG, "SIM absente ou état inconnu (%d)", (int)st);
+        sim_log_failure("état inconnu", (int)st);
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -238,6 +255,7 @@ static esp_err_t sim_unlock(void)
     }
     pin_failed_store(true);
     ESP_LOGE(TAG, "PIN refusé ou SIM pas prête après %d s (état %d)", MODEM_PIN_WAIT_S, (int)st);
+    sim_log_failure("PIN refusé", (int)st);
     return ESP_ERR_INVALID_STATE;
 }
 
@@ -349,7 +367,7 @@ esp_err_t cellular_bring_up(esp_err_t (*sync)(void), int reg_timeout_s)
     ESP_RETURN_ON_ERROR(sync(), TAG, "le modem ne répond pas à AT (alimentation, câblage TX/RX ?)");
     ESP_LOGI(TAG, "modem répond à AT");
 
-    ESP_RETURN_ON_ERROR(sim_unlock(), TAG, "SIM");
+    ESP_RETURN_ON_ERROR(cellular_sim_unlock(), TAG, "SIM");
     cellular_log_signal();
     ESP_RETURN_ON_ERROR(cellular_wait_registered(reg_timeout_s, true), TAG, "enregistrement");
 

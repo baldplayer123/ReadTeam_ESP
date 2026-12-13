@@ -53,6 +53,7 @@
 #define RECOVERY_BACKOFF_MAX_S   300    // plafond : 5 min
 #define RECOVERY_REG_WAIT_S      10     // attente de l'enregistrement pendant un essai
 #define RECOVERY_MAX_HW_RESETS   2      // redémarrages du modem sans effet avant esp_restart()
+#define RECOVERY_MAX_SIM_FAILS   2      // essais avec SIM pas prête avant redémarrage du modem
 
 // --- sessions (F10) ---
 #define SCAN_INTERVAL_S      300        // 0 = continu ; sinon 60..3600
