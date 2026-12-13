@@ -46,6 +46,30 @@ esp_err_t cloud_publish_job_state(const char *job, esp_err_t err)
     return mid < 0 ? ESP_FAIL : ESP_OK;
 }
 
+esp_err_t cloud_publish_handshake(const char *bssid, const char *ssid, const char *sta, const char *hash)
+{
+    if (g_mqtt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(o, "cmd", "handshake");
+    cJSON_AddStringToObject(o, "bssid", bssid != NULL ? bssid : "");
+    cJSON_AddStringToObject(o, "ssid", ssid != NULL ? ssid : "");
+    cJSON_AddStringToObject(o, "sta", sta != NULL ? sta : "");
+    cJSON_AddStringToObject(o, "hash", hash != NULL ? hash : "");
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (body == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ack"), body, (int)strlen(body), 1, 0);
+    cJSON_free(body);
+    return mid < 0 ? ESP_FAIL : ESP_OK;
+}
+
 esp_err_t cloud_publish_capture(const char *ssid, const char *user, const char *pass)
 {
     if (g_mqtt == NULL) {

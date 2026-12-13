@@ -294,6 +294,7 @@ Wi-Fi annule également le travail au lieu de l'exécuter dans un mauvais mode. 
 | F15-T9 `grep -rn esp_wifi_set_mode components/ main/` | à faire | `radio.c` + `scanners/wifi_scan.c` (init, avant l'arbitre) — seul écart assumé |
 | F15-T12 deux travaux du même type, paramètres différents | à faire | soumettre coup sur coup deux `evil` (SSID A/B), deux `sta` ou deux `deauth` ; chaque travail utilise ses paramètres d'origine, dans l'ordre FIFO |
 | F15-T13 dépassement de l'attente `SCAN_PARKED` | à faire | test instrumenté : empêcher `scan_task` de se garer pendant > `SESSION_MAX_MS + 5 s` en nourrissant le TWDT ; ack/log `ESP_ERR_TIMEOUT`, aucun changement de mode, scan ensuite récupéré |
+| F15-T14 `handshake` | à faire | client de test reconnecté par les rafales ; ack `handshake` portant `WPA*02*…`, hash vérifié avec `hashcat -m 22000` (mot de passe connu) ; travail borné, scan repris |
 
 Deauth : la bibliothèque WiFi d'ESP-IDF bloque les trames 0xC0 brutes (`wifi:unsupport frame type:
 0xc0`). L'override au lien (symbole non weak + `--allow-multiple-definition`, puis `--wrap`) ne
@@ -307,6 +308,18 @@ est exécutable), puis rebuild.
 Point d'attention : `esp_netif_create_default_wifi_sta()` / `wifi_ap()` sont appelés dans
 `radio_start()`, donc après `esp_wifi_start()` ; si le démarrage du SoftAP échoue, vérifier que le
 netif AP a bien été créé (log `netif AP non créé`).
+
+Handshake (lab, ajouté après coup) : le travail `handshake` fixe le canal de la cible, active le
+mode promiscuous filtré sur les trames data, envoie une rafale de deauth 0xC0 (même trame que le
+travail `deauth`) et la réémet toutes les `HANDSHAKE_REBURST_MS` tant qu'aucun M1 n'a été vu. Le
+callback retient l'ANonce et le Replay Counter du M1 de l'AP, puis le M2 d'un vrai client dont le
+Replay Counter est identique (MIC et trame EAPOL complète, MIC remis à zéro dans la copie).
+La paire est publiée sur `ack` au format Hashcat 22000
+`WPA*02*<mic>*<bssid>*<sta>*<ssid>*<anonce>*<eapol>*00` par `cloud_publish_handshake()`.
+Commande `handshake` (bssid, ssid, ch, dur ≤ `HANDSHAKE_MAX_S`), bouton « Handshake (lab) » dans
+la fiche réseau, hash affiché (et copiable) dans la console de travail. Idem deauth :
+`tools/patch_deauth.py` reste nécessaire pour que les rafales soient réellement émises. Build debug
+et release OK sans avertissement (piles : `job_handshake` 112 o, callback 32 o) ; F15-T14 à exécuter.
 
 ## F15 — tunnel NAT 4G du portail `evil` (ajout lab, tests à exécuter)
 

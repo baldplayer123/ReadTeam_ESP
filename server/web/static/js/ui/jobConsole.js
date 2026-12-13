@@ -150,6 +150,29 @@ function onAck(a) {
     log(`Identifiants capturés — ${p.user} / ${p.pass}`, "bad");
     return;
   }
+  if (p.cmd === "handshake") {
+    if (!p.hash) {
+      log("Handshake non capturé (aucune paire M1+M2)", "warn");
+      return;
+    }
+    log(`Handshake capturé — BSSID ${p.bssid} · client ${p.sta}`, "ok");
+    log(`Hashcat 22000 : ${p.hash}`, "ok");
+    const lines = modal.querySelectorAll("#job-log .job-line");
+    const line = lines[lines.length - 1];
+    if (line) {
+      line.style.cursor = "copy";
+      line.title = "Cliquer pour copier le hash";
+      line.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(p.hash);
+          log("Hash copié dans le presse-papiers", "ok");
+        } catch {
+          log("Copie impossible : sélectionnez le hash à la main", "warn");
+        }
+      });
+    }
+    return;
+  }
   if (a.rid != null && cur.rid != null && a.rid === cur.rid) {
     log(`Commande acquittée${p.state ? " — " + p.state : ""}${p.err ? " — " + p.err : ""}`, p.err ? "bad" : "");
   }

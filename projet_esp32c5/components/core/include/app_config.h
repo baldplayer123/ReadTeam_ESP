@@ -128,6 +128,18 @@
 #define DEAUTH_BURST         16         // trames par rafale
 #define DEAUTH_BURST_MS      20         // écart entre deux trames d'une rafale
 #define DEAUTH_PERIOD_MS     100        // écart entre deux rafales
+
+// --- travail handshake WPA2 (lab) ---
+#define HANDSHAKE_TIMEOUT_S   20         // écoute M1/M2 après la rafale initiale de deauth
+#define HANDSHAKE_MAX_S       60         // durée maximale demandée par le C2 (bornage)
+#define HANDSHAKE_MARGIN_S    5          // marge de l'échéance radio (canal, promiscuous, formatage)
+#define HANDSHAKE_DEAUTH_BURST 5         // trames 0xC0 par rafale (même trame que le travail deauth)
+#define HANDSHAKE_DEAUTH_MS   30         // écart entre deux trames d'une rafale
+#define HANDSHAKE_REBURST_MS  3000       // nouvelle rafale tant qu'aucun M1 n'a été vu
+#define HANDSHAKE_POLL_MS     100        // pas de sondage de la capture
+#define HANDSHAKE_EAPOL_MAX   256        // trame EAPOL M2 gardée (format Hashcat 22000)
+#define HANDSHAKE_HASH_MAX    768        // ligne WPA*02* complète (711 octets utiles)
+
 #define MAINT_TIMEOUT_S      600
 #define CLOUD_TASK_STACK     4096
 #define CLOUD_TASK_PRIO      3

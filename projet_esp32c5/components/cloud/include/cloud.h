@@ -56,3 +56,6 @@ esp_err_t cloud_publish_job_state(const char *job, esp_err_t err);
 
 // --- Capture du portail « evil twin » (lab) : publie les identifiants soumis sur ecole/<id>/ack ---
 esp_err_t cloud_publish_capture(const char *ssid, const char *user, const char *pass);
+
+// --- Handshake WPA2 (lab) : publie la paire M1+M2 au format Hashcat 22000 sur ecole/<id>/ack ---
+esp_err_t cloud_publish_handshake(const char *bssid, const char *ssid, const char *sta, const char *hash);

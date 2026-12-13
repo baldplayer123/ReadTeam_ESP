@@ -10,10 +10,11 @@
 
 ## F15 — à faire
 
-- [ ] Build debug + release puis tests F15-T1 à T9 et T11 à T13 (critères dans `docs/journal.md`),
-      notamment T12 (copie privée des paramètres FIFO) et T13 (annulation si le scan ne se gare pas).
+- [ ] Build debug + release puis tests F15-T1 à T9 et T11 à T14 (critères dans `docs/journal.md`),
+      notamment T12 (copie privée des paramètres FIFO), T13 (annulation si le scan ne se gare pas)
+      et T14 (`handshake` : hash `WPA*02*…` vérifié avec `hashcat -m 22000`).
 - [ ] Portail `evil` en **réseau ouvert** : conserver une durée bornée ; les commandes
-      `evil`/`deauth`/`pause`/`resume`/`sta` restent réservées au C2 authentifié.
+      `evil`/`deauth`/`handshake`/`pause`/`resume`/`sta` restent réservées au C2 authentifié.
 - [ ] Trancher la durée d'inactivité du portail (`MAINT_TIMEOUT_S`, 600 s) selon l'usage terrain.
 
 ## Evil twin (lab)
@@ -21,3 +22,5 @@
 - [ ] N'utiliser le travail `evil` que sur des réseaux et appareils autorisés (lab / engagement) ;
       la page factice remonte les identifiants en clair sur `ack` (stockés en SQLite côté C2).
 - [ ] Décider si la capture doit être chiffrée/limitée côté serveur avant un usage hors lab.
+- [ ] Même règle pour `handshake` : le hash `WPA*02*` publié sur `ack` permet un craquage hors
+      ligne du mot de passe, il est stocké tel quel en SQLite.

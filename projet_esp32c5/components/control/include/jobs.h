@@ -15,6 +15,11 @@ esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s, bool nat);
 // `bssid` au format aa:bb:cc:dd:ee:ff ; `dur_s` borné à DEAUTH_MAX_S.
 esp_err_t job_submit_deauth(const char *bssid, const char *client, uint32_t channel, uint32_t dur_s);
 
+// Handshake (lab) : capture d'une paire WPA2 M1+M2 sur le canal du BSSID ciblé (rafales de deauth,
+// écoute promiscuous) et publication du résultat au format Hashcat 22000 (« WPA*02*… ») sur ack.
+// `ssid` (1 à 32 octets) et `bssid` au format aa:bb:cc:dd:ee:ff ; `timeout_s` borné à HANDSHAKE_MAX_S.
+esp_err_t job_submit_handshake(const char *bssid, const char *ssid, uint32_t channel, uint32_t timeout_s);
+
 // Pause : tient la radio au repos jusqu'à la commande resume (radio_stop_current()).
 esp_err_t job_submit_pause(void);
 

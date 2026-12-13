@@ -48,6 +48,7 @@ export async function showNetwork(mac, type, ctx) {
       <div class="row">
         ${net.lat != null ? `<button class="btn sm" id="focus-map">Centrer sur la carte</button>` : ""}
         ${isWifi ? `<button class="btn danger sm" id="deauth-target">Deauth (lab)</button>` : ""}
+        ${isWifi && net.ssid ? `<button class="btn danger sm" id="handshake-target">Handshake (lab)</button>` : ""}
       </div>
       <div class="hr"></div>
       <div class="section-title">Signal dans le temps (${pts.length} mesures)</div>
@@ -85,6 +86,34 @@ export async function showNetwork(mac, type, ctx) {
         });
       } catch (e) {
         toast({ title: "Deauth refusé", sub: e.message, kind: "bad" });
+      }
+    });
+    document.getElementById("handshake-target")?.addEventListener("click", async () => {
+      if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
+      if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
+      if (!confirm(`Capturer un handshake WPA2 sur « ${net.ssid} » (canal ${net.channel}) ? (lab uniquement)`)) return;
+      const dur = 20;
+      try {
+        const { rid } = await sendCommand(state.deviceId, "handshake", {
+          bssid: net.mac, ssid: net.ssid, ch: net.channel, dur,
+        });
+        closeDrawer();
+        openJobConsole({
+          job: "handshake",
+          title: `Handshake — ${net.ssid}`,
+          subtitle: "Capture WPA2 M1+M2 (Hashcat 22000) · usage laboratoire",
+          device: state.deviceId,
+          rid,
+          fields: [
+            ["BSSID", net.mac],
+            ["SSID", net.ssid],
+            ["Canal", String(net.channel)],
+            ["Écoute", `${dur} s`],
+            ["Module", state.deviceId],
+          ],
+        });
+      } catch (e) {
+        toast({ title: "Handshake refusé", sub: e.message, kind: "bad" });
       }
     });
   } catch (e) {
