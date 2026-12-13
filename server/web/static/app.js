@@ -1,11 +1,12 @@
 // Bootstrap : thème, routes, raccourcis, flux temps réel.
 import { state, emit, on, setSummary, setStream, setDevice, device } from "./js/store.js";
 import { openStream, getSummary, sendCommand, exportUrl } from "./js/api.js";
-import { $, debounce, clock, num } from "./js/ui/dom.js";
+import { $, debounce, clock, num, setBusy } from "./js/ui/dom.js";
 import { toast } from "./js/ui/toast.js";
 import { closeDrawer, drawerOpen } from "./js/ui/drawer.js";
 import { initPalette, openPalette, paletteOpen, closePalette } from "./js/ui/palette.js";
 import { showNetwork } from "./js/networkDetail.js";
+import { jobConsoleState, reopenJobConsole, stopCurrentJob } from "./js/ui/jobConsole.js";
 import * as viewMap from "./js/views/map.js";
 import * as viewNetworks from "./js/views/networks.js";
 import * as viewSessions from "./js/views/sessions.js";
@@ -86,11 +87,16 @@ const ctx = {
   },
   async scanNow() {
     if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
+    const btn = $("#scan-btn");
+    if (btn.classList.contains("is-busy")) return;
+    const restore = setBusy(btn, "Envoi…");
     try {
       await sendCommand(state.deviceId, "scan");
-      toast({ title: "Scan demandé", sub: state.deviceId });
+      toast({ title: "Scan envoyé", sub: state.deviceId, kind: "ok", ttl: 2500 });
     } catch (e) {
       toast({ title: "Scan impossible", sub: e.message, kind: "bad" });
+    } finally {
+      restore();
     }
   },
   exportCsv() { location.href = exportUrl({ device: state.deviceId }); },
@@ -124,7 +130,8 @@ function renderChrome() {
 
   $("#live-work").hidden = !st.radio;
   if (st.radio) $("#live-work-txt").textContent = String(st.radio).replace(/_/g, " ");
-  $("#scan-btn").disabled = !state.deviceId;
+  const btn = $("#scan-btn");
+  if (!btn.classList.contains("is-busy")) btn.disabled = !state.deviceId;
 
   const c = state.summary?.counts;
   $("#nav-count-networks").textContent = compact((c?.wifi || 0) + (c?.ble || 0));
@@ -136,6 +143,55 @@ $("#live-work").addEventListener("click", () => navigate("commands"));
 $("#scan-btn").addEventListener("click", () => ctx.scanNow());
 on("summary", renderChrome);
 on("device", renderChrome);
+
+/* ---------- Pilule de travail radio (topbar) ---------- */
+const JOB_SHORT = { evil: "Evil Twin", capture: "Capture WPA2", deauth: "Deauth", sta: "Connexion STA" };
+const jobPill = document.createElement("div");
+jobPill.className = "job-pill";
+jobPill.id = "job-pill";
+jobPill.hidden = true;
+jobPill.innerHTML = `
+  <button type="button" class="jp-open" id="job-pill-open" title="Ouvrir la console de travail">
+    <span class="dot" id="job-pill-dot"></span>
+    <span class="jp-k" id="job-pill-k">En cours</span>
+    <span class="jp-t" id="job-pill-txt">Travail</span>
+    <span class="jp-time" id="job-pill-time">00:00</span>
+  </button>
+  <button type="button" class="jp-stop" id="job-pill-stop" title="Arrêter le travail radio">Arrêter</button>`;
+$(".topbar").insertBefore(jobPill, $("#live"));
+
+const jobChrono = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+let jobPillTimer = null;
+function renderJobPill() {
+  const st = jobConsoleState();
+  if (!st.exists) {
+    jobPill.hidden = true;
+    if (jobPillTimer) { clearInterval(jobPillTimer); jobPillTimer = null; }
+    return;
+  }
+  const running = !st.ended;
+  const kind = running ? "run" : st.state === "ok" ? "ok" : "bad";
+  jobPill.hidden = false;
+  jobPill.className = `job-pill ${kind}`;
+  $("#job-pill-dot").className = `dot ${running ? "warn" : kind === "ok" ? "ok" : "bad"}`;
+  $("#job-pill-k").textContent = running ? "En cours" : kind === "ok" ? "Terminé" : "Échec";
+  $("#job-pill-txt").textContent = JOB_SHORT[st.job] || st.title;
+  $("#job-pill-time").textContent = jobChrono((st.endedAt || Date.now()) - st.started);
+  $("#job-pill-stop").hidden = !running;
+  jobPill.title = st.result ? `${st.title} — ${st.result.text}` : st.title;
+  if (running && !jobPillTimer) jobPillTimer = setInterval(renderJobPill, 1000);
+  if (!running && jobPillTimer) { clearInterval(jobPillTimer); jobPillTimer = null; }
+}
+$("#job-pill-open").addEventListener("click", () => reopenJobConsole());
+$("#job-pill-stop").addEventListener("click", () => stopCurrentJob());
+on("jobconsole", renderJobPill);
 
 /* ---------- Résumé (polling de repli + temps réel) ---------- */
 let polling = null;

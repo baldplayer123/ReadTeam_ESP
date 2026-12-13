@@ -2,12 +2,13 @@
 import { getNetwork, getHistory, sendCommand } from "./api.js";
 import {
   esc, ago, num, mfgrName, band, secClass, rssiClass, rssiBars, rssiMeter, copyToClipboard,
+  setBusy, armButton,
 } from "./ui/dom.js";
 import { openDrawer, closeDrawer } from "./ui/drawer.js";
 import { timeSeries } from "./ui/charts.js";
 import { state, on } from "./store.js";
 import { toast } from "./ui/toast.js";
-import { openJobConsole } from "./ui/jobConsole.js";
+import { openJobConsole, startCaptureJob } from "./ui/jobConsole.js";
 
 const COPY_ICON = '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="7" height="7" rx="1.5"/><path d="M9 3.5V3a1.5 1.5 0 0 0-1.5-1.5H3A1.5 1.5 0 0 0 1.5 3v4.5A1.5 1.5 0 0 0 3 9h.5"/></svg>';
 
@@ -48,8 +49,7 @@ export async function showNetwork(mac, type, ctx) {
     const hasChan = net.channel != null;
     const hasSsid = !!net.ssid;
     const deauthOn = isWifi && hasDev && hasChan;
-    const pmkidOn = isWifi && hasDev && hasChan && hasSsid;
-    const handshakeOn = isWifi && hasDev && hasChan && hasSsid;
+    const captureOn = isWifi && hasDev && hasChan && hasSsid;
     const blockReason = !hasDev ? "aucun module sélectionné" : !hasChan ? "canal inconnu" : !hasSsid ? "SSID masqué" : "";
 
     const detailRows = [
@@ -93,20 +93,16 @@ export async function showNetwork(mac, type, ctx) {
           <span class="muted small mono">${esc(state.deviceId || "aucun module")}</span>
         </div>
         <div class="labo-grid">
-          <button type="button" class="labo-act" id="deauth-target" ${deauthOn ? "" : "disabled"} title="${esc(deauthOn ? "Désauthentification 802.11 ciblée" : blockReason)}">
+          <button type="button" class="labo-act" id="deauth-target" ${deauthOn ? "" : "disabled"} title="${esc(deauthOn ? "Désauthentification 802.11 ciblée · 15 s" : blockReason)}">
             <span class="la-title">Deauth</span>
             <span class="la-sub">${esc(deauthOn ? `15 s · canal ${net.channel}` : blockReason)}</span>
           </button>
-          <button type="button" class="labo-act" id="pmkid-target" ${pmkidOn ? "" : "disabled"} title="${esc(pmkidOn ? "Capture PMKID (EAPOL M1)" : blockReason)}">
-            <span class="la-title">PMKID</span>
-            <span class="la-sub">${esc(pmkidOn ? "capture M1 · 15 s" : blockReason)}</span>
-          </button>
-          <button type="button" class="labo-act" id="handshake-target" ${handshakeOn ? "" : "disabled"} title="${esc(handshakeOn ? "Capture WPA2 M1+M2 (Hashcat 22000)" : blockReason)}">
-            <span class="la-title">Handshake</span>
-            <span class="la-sub">${esc(handshakeOn ? "M1+M2 · 20 s" : blockReason)}</span>
+          <button type="button" class="labo-act la-wide" id="capture-target" ${captureOn ? "" : "disabled"} title="${esc(captureOn ? "Capturer un hash WPA2 (PMKID WPA*01* puis Handshake WPA*02*)" : blockReason)}">
+            <span class="la-title">Capturer WPA2</span>
+            <span class="la-sub">${esc(captureOn ? "PMKID auto puis Handshake M1+M2" : blockReason)}</span>
           </button>
         </div>
-        <p class="labo-note">Cible unique, durée courte. Suivi dans la console de travail.</p>
+        <p class="labo-note">Cible unique, durée courte. La console indique si le hash obtenu est un PMKID (WPA*01*) ou un handshake (WPA*02*).</p>
       </section>` : "";
 
     const html = `
@@ -159,77 +155,57 @@ export async function showNetwork(mac, type, ctx) {
     document.getElementById("focus-map")?.addEventListener("click", () => {
       ctx.focusOnMap(net.lat, net.lon, net.mac);
     });
-    document.getElementById("deauth-target")?.addEventListener("click", async () => {
+    const deauthBtn = document.getElementById("deauth-target");
+    const captureBtn = document.getElementById("capture-target");
+
+    // Deauth : premier clic = armé, second clic = exécution (pas de popup navigateur).
+    deauthBtn?.addEventListener("click", () => {
       if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
       if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
-      if (!confirm(`Lancer un deauth sur « ${net.ssid || net.mac} » (canal ${net.channel}) ?`)) return;
+      armButton(deauthBtn, {
+        label: "Confirmer le Deauth",
+        onConfirm: () => runDeauth(net, deauthBtn),
+      });
+    });
+
+    async function runDeauth(network, btn) {
+      const restore = setBusy(btn, "Envoi…");
+      const ctl = openJobConsole({
+        job: "deauth",
+        title: `Deauth — ${network.ssid || network.mac}`,
+        subtitle: "Désauthentification 802.11",
+        device: state.deviceId,
+        steps: ["Envoi au module", "Rafales sur l'ESP", "Résultat"],
+        fields: [
+          ["BSSID", network.mac], ["Canal", String(network.channel)],
+          ["Durée", "15 s"], ["Module", state.deviceId],
+        ],
+        maxMs: 55000,
+      });
+      closeDrawer();
       try {
-        const { rid } = await sendCommand(state.deviceId, "deauth", { bssid: net.mac, ch: net.channel, dur: 15 });
-        closeDrawer();
-        openJobConsole({
-          job: "deauth",
-          title: `Deauth — ${net.ssid || net.mac}`,
-          subtitle: "Désauthentification 802.11",
-          device: state.deviceId,
-          rid,
-          fields: [["BSSID", net.mac], ["Canal", String(net.channel)], ["Durée", "15 s"], ["Module", state.deviceId]],
-        });
+        const { rid } = await sendCommand(state.deviceId, "deauth", { bssid: network.mac, ch: network.channel, dur: 15 });
+        ctl.bindRid(rid);
+        toast({ title: "Deauth envoyé", sub: `canal ${network.channel} · 15 s`, kind: "ok", ttl: 2500 });
       } catch (e) {
+        ctl.finish("bad", "Échec");
         toast({ title: "Deauth refusé", sub: e.message, kind: "bad" });
+      } finally {
+        restore();
       }
-    });
-    document.getElementById("pmkid-target")?.addEventListener("click", async () => {
+    }
+
+    // Capture WPA2 : action unique, PMKID (WPA*01*) puis handshake M1+M2 (WPA*02*).
+    captureBtn?.addEventListener("click", () => {
       if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
       if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
-      if (!net.ssid) return toast({ title: "SSID masqué", sub: "La capture PMKID exige le SSID en clair.", kind: "warn" });
-      if (!confirm(`Tenter une capture PMKID sur « ${net.ssid} » (canal ${net.channel}) ?`)) return;
-      try {
-        const { rid } = await sendCommand(state.deviceId, "pmkid", {
-          bssid: net.mac, ssid: net.ssid, ch: net.channel, dur: 15,
-        });
-        closeDrawer();
-        openJobConsole({
-          job: "pmkid",
-          title: `PMKID — ${net.ssid}`,
-          subtitle: "Capture PMKID (EAPOL M1)",
-          device: state.deviceId,
-          rid,
-          fields: [
-            ["BSSID", net.mac], ["SSID", net.ssid], ["Canal", String(net.channel)],
-            ["Écoute", "15 s"], ["Module", state.deviceId],
-          ],
-        });
-      } catch (e) {
-        toast({ title: "PMKID refusé", sub: e.message, kind: "bad" });
-      }
-    });
-    document.getElementById("handshake-target")?.addEventListener("click", async () => {
-      if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
-      if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
-      if (!confirm(`Capturer un handshake WPA2 sur « ${net.ssid} » (canal ${net.channel}) ?`)) return;
-      const dur = 20;
-      try {
-        const { rid } = await sendCommand(state.deviceId, "handshake", {
-          bssid: net.mac, ssid: net.ssid, ch: net.channel, dur,
-        });
-        closeDrawer();
-        openJobConsole({
-          job: "handshake",
-          title: `Handshake — ${net.ssid}`,
-          subtitle: "Capture WPA2 M1+M2 (Hashcat 22000)",
-          device: state.deviceId,
-          rid,
-          fields: [
-            ["BSSID", net.mac],
-            ["SSID", net.ssid],
-            ["Canal", String(net.channel)],
-            ["Écoute", `${dur} s`],
-            ["Module", state.deviceId],
-          ],
-        });
-      } catch (e) {
-        toast({ title: "Handshake refusé", sub: e.message, kind: "bad" });
-      }
+      if (!net.ssid) return toast({ title: "SSID masqué", sub: "La capture WPA2 exige le SSID en clair.", kind: "warn" });
+      startCaptureJob({
+        device: state.deviceId,
+        bssid: net.mac, ssid: net.ssid, ch: net.channel,
+        pmkidDur: 15, hsDur: 20,
+      });
+      closeDrawer();
     });
   } catch (e) {
     if (seq !== openSeq) return;

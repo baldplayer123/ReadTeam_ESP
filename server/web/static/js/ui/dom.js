@@ -17,6 +17,56 @@ export function el(html) {
 
 export function setHTML(node, html) { node.innerHTML = html; }
 
+/* ------------------- feedback d'action (boutons) ------------------- */
+const busyHtml = new WeakMap();
+
+/** Passe un bouton en état « Envoi… » (désactivé) et renvoie la restauration. */
+export function setBusy(btn, label = "Envoi…") {
+  if (!btn) return () => {};
+  if (!busyHtml.has(btn)) busyHtml.set(btn, btn.innerHTML);
+  btn.classList.add("is-busy");
+  btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  btn.textContent = label;
+  return () => clearBusy(btn);
+}
+
+export function clearBusy(btn) {
+  if (!btn) return;
+  const html = busyHtml.get(btn);
+  if (html == null) return;
+  busyHtml.delete(btn);
+  btn.classList.remove("is-busy");
+  btn.removeAttribute("aria-busy");
+  btn.disabled = false;
+  btn.innerHTML = html;
+}
+
+const armedState = new WeakMap();
+
+/** Double validation en place (sans popup) : premier clic = armé, second clic = exécution. */
+export function armButton(btn, { label = "Confirmer", onConfirm, ms = 4000 } = {}) {
+  if (!btn) return;
+  if (armedState.has(btn)) {
+    disarmButton(btn);
+    onConfirm?.();
+    return;
+  }
+  const html = btn.innerHTML;
+  armedState.set(btn, { html, timer: setTimeout(() => disarmButton(btn), ms) });
+  btn.classList.add("is-armed");
+  btn.textContent = label;
+}
+
+export function disarmButton(btn) {
+  const state = btn && armedState.get(btn);
+  if (!state) return;
+  armedState.delete(btn);
+  clearTimeout(state.timer);
+  btn.classList.remove("is-armed");
+  btn.innerHTML = state.html;
+}
+
 export const ago = (ts) => {
   if (!ts) return "jamais";
   const s = Math.max(0, Math.round(Date.now() / 1000 - ts));

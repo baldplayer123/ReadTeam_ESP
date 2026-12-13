@@ -3,9 +3,9 @@
 // evil (+ NAT 4G), deauth, sta, purge. Le suivi des travaux passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
-import { esc, clock, num, debounce } from "../ui/dom.js";
+import { esc, clock, num, debounce, setBusy, armButton, disarmButton } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
-import { openJobConsole, reopenJobConsole, jobConsoleState } from "../ui/jobConsole.js";
+import { openJobConsole, reopenJobConsole, jobConsoleState, startCaptureJob } from "../ui/jobConsole.js";
 
 const PRESETS = {
   fixed:   { interval: 300, wifi_passes: 2, ble_ms: 10000, passive_only: false },
@@ -16,7 +16,7 @@ const PRESETS = {
 const CMD_LABEL = {
   scan: "Scan", status: "État", config: "Réglages", interval: "Intervalle",
   pause: "Pause radio", resume: "Reprise radio", evil: "Evil Twin", deauth: "Deauth",
-  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
+  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA", capture: "Capture WPA2",
 };
 
 const DOT = { wait: "", run: "warn", ok: "ok", bad: "bad", timeout: "bad" };
@@ -156,7 +156,7 @@ export function mount(root, ctx) {
     <div class="section-head">
       <span class="section-title">Opérations radio</span>
       <span class="spacer"></span>
-      <span class="muted small">Evil Twin · Deauth · PMKID · Handshake</span>
+      <span class="muted small">Evil Twin · Deauth · Capture WPA2 · Connexion STA</span>
     </div>
     <div class="lab-grid">
       <div class="card">
@@ -263,7 +263,7 @@ export function mount(root, ctx) {
         </div>
       </div>
       <div class="card lab-span">
-        <div class="card-head"><h2>Capture PMKID / Handshake</h2></div>
+        <div class="card-head"><h2>Capture WPA2</h2></div>
         <div class="card-body stack">
           <div class="cfg-grid">
             <div class="cfg-field wide">
@@ -287,28 +287,26 @@ export function mount(root, ctx) {
               <span class="cfg-h">canal du BSSID</span>
             </div>
             <div class="cfg-field">
-              <label class="cfg-k" for="cm-cap-dur">Durée</label>
-              <select id="cm-cap-dur" title="Fenêtre d'écoute">
+              <label class="cfg-k" for="cm-cap-dur">Écoute par phase</label>
+              <select id="cm-cap-dur" title="Durée d'écoute de chaque phase">
                 <option value="10">10 s</option>
                 <option value="15" selected>15 s</option>
                 <option value="20">20 s</option>
                 <option value="30">30 s</option>
                 <option value="60">60 s</option>
               </select>
-              <span class="cfg-h">écoute 802.11</span>
+              <span class="cfg-h">PMKID puis handshake</span>
             </div>
           </div>
           <div class="row">
-            <button class="btn cap-run" id="cm-pmkid-run" title="Capturer PMKID (WPA*01*)">
-              <span class="cap-txt">Capturer PMKID</span><span class="cap-tag">WPA*01*</span>
+            <button class="btn primary cap-run" id="cm-capture-run" title="Capturer un hash WPA2 (PMKID WPA*01* puis Handshake WPA*02*)">
+              <span class="cap-txt">Capturer WPA2</span><span class="cap-tag">WPA*01* / WPA*02*</span>
             </button>
-            <button class="btn cap-run" id="cm-handshake-run" title="Capturer Handshake (WPA*02*)">
-              <span class="cap-txt">Capturer Handshake</span><span class="cap-tag">WPA*02*</span>
-            </button>
+            <span class="cap-sub">PMKID auto puis Handshake M1+M2</span>
             <span class="spacer"></span>
             <span class="muted small mono">hashcat -m 22000</span>
           </div>
-          <p class="note">Écoute du canal du BSSID : PMKID sur l'EAPOL M1 (WPA*01*) ou poignée de main WPA2 M1+M2 (WPA*02*). Le hash Hashcat 22000 s'affiche dans la console de travail, copiable en un clic.</p>
+          <p class="note">Une seule action : le module tente d'abord un PMKID (EAPOL M1, hash WPA*01*), puis enchaîne automatiquement sur le handshake WPA2 M1+M2 (hash WPA*02*) si aucun PMKID n'est reçu. La console de travail indique le type de hash obtenu et le rend copiable en un clic.</p>
         </div>
       </div>
     </div>
@@ -488,10 +486,12 @@ export function mount(root, ctx) {
 
     if (p.cmd === "config" && ok) fillCfg(p);              // valeurs réellement retenues
     syncConsoleButtons();
-    toast({
-      title: ok ? "Acquittement reçu" : "Commande en erreur",
-      sub: `${a.device} — ${ackSummary(p)}`, kind: ok ? "ok" : "bad", ttl: 4000,
-    });
+    if (p.state !== "pending") {   // l'ack « pending » est un démarrage : le journal suffit
+      toast({
+        title: ok ? "Acquittement reçu" : "Commande en erreur",
+        sub: `${a.device} — ${ackSummary(p)}`, kind: ok ? "ok" : "bad", ttl: 4000,
+      });
+    }
   }
 
   async function send(cmd, extra = {}) {
@@ -519,10 +519,12 @@ export function mount(root, ctx) {
         }
       }, 30000);
       syncConsoleButtons();
+      toast({ title: "Commande envoyée", sub: `${CMD_LABEL[cmd] || cmd} · ${state.deviceId}`, kind: "ok", ttl: 2200 });
       return rid;
     } catch (e) {
       setRow(row, "bad", { text: e.message });
       setDur(row, Date.now() - sentAt);
+      toast({ title: "Commande refusée", sub: e.message, kind: "bad" });
       return null;
     }
   }
@@ -634,22 +636,31 @@ export function mount(root, ctx) {
   });
 
   /* ----------------------------- actions ----------------------------- */
+  // Retour immédiat : le bouton passe en « Envoi… » (désactivé) le temps de la requête.
+  async function runCmd(btn, cmd, extra = {}) {
+    const restore = setBusy(btn, "Envoi…");
+    try {
+      return await send(cmd, extra);
+    } finally {
+      restore();
+    }
+  }
+
   root.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => {
     const cmd = b.dataset.cmd;
-    if (cmd === "config") {
-      send("config", readCfg());
-    } else if (cmd === "interval") {
+    if (cmd === "config") return runCmd(b, cmd, readCfg());
+    if (cmd === "interval") {
       const v = iv.value.trim();
       if (v === "") return toast({ title: "Intervalle manquant", kind: "warn" });
-      send("interval", { s: Number(v) });
-    } else if (cmd === "sta") {
+      return runCmd(b, cmd, { s: Number(v) });
+    }
+    if (cmd === "sta") {
       const ssid = root.querySelector("#cm-ssid").value.trim();
       const pass = root.querySelector("#cm-pass").value;
       if (!ssid) return toast({ title: "SSID manquant", kind: "warn" });
-      send("sta", { ssid, pass });
-    } else {
-      send(cmd);
+      return runSta(b, ssid, pass);
     }
+    return runCmd(b, cmd);
   }));
 
   // Présets : remplissent le formulaire puis appliquent (une seule commande « config »).
@@ -662,40 +673,65 @@ export function mount(root, ctx) {
     passive.checked = p.passive_only;
     cfgTouched = true;
     syncPresets();
-    send("config", { s: p.interval, wifi_passes: p.wifi_passes, ble_ms: p.ble_ms, passive_only: p.passive_only });
+    runCmd(b, "config", { s: p.interval, wifi_passes: p.wifi_passes, ble_ms: p.ble_ms, passive_only: p.passive_only });
   }));
 
   const evilBtn = root.querySelector("#cm-evil-run");
+  const deauthBtn = root.querySelector("#cm-deauth-run");
+  const capBtn = root.querySelector("#cm-capture-run");
 
-  // Boutons de capture : un travail radio à la fois, un suivi ouvert se rouvre au clic.
-  const CAPTURES = [
-    ["#cm-pmkid-run", "pmkid", "Capturer PMKID"],
-    ["#cm-handshake-run", "handshake", "Capturer Handshake"],
-  ];
-  function syncCaptureButtons() {
-    const st = jobConsoleState();
-    for (const [sel, job, label] of CAPTURES) {
-      const b = root.querySelector(sel);
-      if (!b) continue;
-      const running = st.exists && !st.ended && st.job === job;
-      b.querySelector(".cap-txt").textContent = running ? "Ouvrir le suivi" : label;
-      b.classList.toggle("primary", running);
-      b.title = running ? `${st.title} — en cours` : label;
+  // Connexion STA : association longue, donc suivi en console immédiat.
+  async function runSta(btn, ssid, pass) {
+    const restore = setBusy(btn, "Connexion…");
+    const ctl = openJobConsole({
+      job: "sta",
+      title: `Connexion STA — ${ssid}`,
+      subtitle: "Association au réseau cible",
+      device: state.deviceId,
+      steps: ["Envoi au module", "Association sur l'ESP", "Résultat"],
+      fields: [
+        ["SSID", ssid],
+        ["Sécurité", pass ? "clé fournie" : "réseau ouvert"],
+        ["Module", state.deviceId],
+      ],
+      maxMs: 90000,
+    });
+    try {
+      const rid = await send("sta", { ssid, pass });
+      ctl.bindRid(rid);
+      if (rid == null) ctl.finish("bad", "Échec");
+    } finally {
+      restore();
     }
+  }
+
+  // Une seule action de capture : PMKID (WPA*01*) puis handshake M1+M2 (WPA*02*).
+  function syncCaptureButton() {
+    const st = jobConsoleState();
+    if (capBtn.classList.contains("is-busy")) return;
+    const label = capBtn.querySelector(".cap-txt");
+    if (!label) return;
+    const running = st.exists && !st.ended && st.job === "capture";
+    label.textContent = running ? "Ouvrir le suivi" : "Capturer WPA2";
+    capBtn.title = running
+      ? `${st.title} — en cours`
+      : "Capturer un hash WPA2 (PMKID WPA*01* puis Handshake WPA*02*)";
   }
 
   function syncLabButtons() {
     const st = jobConsoleState();
-    if (st.exists && !st.ended && st.job === "evil") {
-      evilBtn.textContent = "Ouvrir le suivi";
-      evilBtn.classList.remove("danger");
-      evilBtn.classList.add("primary");
-      evilBtn.title = `${st.title} — en cours`;
-    } else {
-      evilBtn.textContent = "Lancer l'Evil Twin";
-      evilBtn.classList.add("danger");
-      evilBtn.classList.remove("primary");
-      evilBtn.title = "Lancer l'Evil Twin";
+    if (!evilBtn.classList.contains("is-busy")) {
+      if (st.exists && !st.ended && st.job === "evil") {
+        evilBtn.textContent = "Ouvrir le suivi";
+        evilBtn.classList.remove("danger");
+        evilBtn.classList.add("primary");
+        evilBtn.title = `${st.title} — en cours`;
+      } else {
+        evilBtn.textContent = "Lancer l'Evil Twin";
+        evilBtn.classList.add("danger");
+        evilBtn.classList.remove("primary");
+        evilBtn.title = "Lancer l'Evil Twin";
+      }
     }
     // Le travail est fini : solder la ligne du journal même si l'ack a été manqué par le flux.
     if (st.exists && st.ended) {
@@ -708,7 +744,7 @@ export function mount(root, ctx) {
         }
       }
     }
-    syncCaptureButtons();
+    syncCaptureButton();
     syncConsoleButtons();
   }
 
@@ -722,53 +758,73 @@ export function mount(root, ctx) {
     const dur = Number(root.querySelector("#cm-evil-dur").value);
     const nat = root.querySelector("#cm-evil-nat").checked;
     if (!ssid) return toast({ title: "SSID cible manquant", kind: "warn" });
-    const what = nat ? `l'Evil Twin + tunnel NAT 4G sur « ${ssid} »` : `l'Evil Twin sur « ${ssid} »`;
-    if (!confirm(`Lancer ${what} ?`)) return;
-    const rid = await send("evil", { ssid, dur, nat });
-    if (rid == null) return;
-    openJobConsole({
+    const restore = setBusy(evilBtn, "Envoi…");
+    const ctl = openJobConsole({
       job: "evil",
       title: `Evil Twin — ${ssid}`,
       subtitle: nat ? "Portail captif + tunnel NAT 4G" : "Portail captif",
       device: state.deviceId,
-      rid,
+      steps: ["Envoi au module", "Portail actif sur l'ESP", "Résultat"],
       fields: [
-        ["SSID cible", ssid],
+        ["SSID cloné", ssid],
         ["Durée", `${dur} s`],
         ["Tunnel NAT 4G", nat ? "actif" : "non"],
         ["Module", state.deviceId],
       ],
+      maxMs: (dur + 120) * 1000,
     });
-    syncLabButtons();
+    try {
+      const rid = await send("evil", { ssid, dur, nat });
+      ctl.bindRid(rid);
+      if (rid == null) ctl.finish("bad", "Échec");
+    } finally {
+      restore();
+      syncLabButtons();
+    }
   });
 
-  root.querySelector("#cm-deauth-run").addEventListener("click", async () => {
+  // Deauth : le premier clic arme le bouton, le second confirme (pas de popup navigateur).
+  deauthBtn.addEventListener("click", () => {
     const bssid = root.querySelector("#cm-bssid").value.trim();
     const ch = Number(root.querySelector("#cm-ch").value);
     const dur = Number(root.querySelector("#cm-deauth-dur").value);
+    const sta = root.querySelector("#cm-sta").value.trim();
     if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return toast({ title: "BSSID invalide", kind: "warn" });
     if (!ch || ch < 1 || ch > 196) return toast({ title: "Canal requis (1–196)", kind: "warn" });
-    const sta = root.querySelector("#cm-sta").value.trim();
     if (sta && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(sta)) return toast({ title: "MAC client invalide", kind: "warn" });
-    if (!confirm(`Lancer un deauth sur ${bssid} (canal ${ch}) ?`)) return;
+    armButton(deauthBtn, {
+      label: "Confirmer le Deauth",
+      onConfirm: () => runDeauth({ bssid, ch, dur, sta }),
+    });
+  });
+
+  async function runDeauth({ bssid, ch, dur, sta }) {
     const extra = { bssid, ch, dur };
     if (sta) extra.sta = sta;
-    const rid = await send("deauth", extra);
-    if (rid == null) return;
-    openJobConsole({
+    const restore = setBusy(deauthBtn, "Envoi…");
+    const ctl = openJobConsole({
       job: "deauth",
       title: `Deauth — ${bssid}`,
       subtitle: "Désauthentification 802.11",
       device: state.deviceId,
-      rid,
+      steps: ["Envoi au module", "Rafales sur l'ESP", "Résultat"],
       fields: [
         ["BSSID", bssid], ["Canal", String(ch)], ["Durée", `${dur} s`],
         ["Client", sta || "diffusion"], ["Module", state.deviceId],
       ],
+      maxMs: (dur + 40) * 1000,
     });
-  });
+    try {
+      const rid = await send("deauth", extra);
+      ctl.bindRid(rid);
+      if (rid == null) ctl.finish("bad", "Échec");
+    } finally {
+      restore();
+      disarmButton(deauthBtn);
+    }
+  }
 
-  /* ---------------------- captures PMKID / handshake ---------------------- */
+  /* ------------------------- capture WPA2 unifiée ------------------------- */
   function readCapture() {
     const bssid = root.querySelector("#cm-cap-bssid").value.trim();
     const ssid = root.querySelector("#cm-cap-ssid").value.trim();
@@ -793,37 +849,19 @@ export function mount(root, ctx) {
     return { bssid, ssid, ch, dur };
   }
 
-  async function runCapture(job) {
+  capBtn.addEventListener("click", () => {
     const st = jobConsoleState();
-    if (st.exists && !st.ended && st.job === job) { reopenJobConsole(); return; }
+    if (st.exists && !st.ended && st.job === "capture") { reopenJobConsole(); return; }
     if (!state.deviceId) return toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
     const p = readCapture();
     if (!p) return;
-    const label = job === "pmkid" ? "PMKID" : "Handshake";
-    const what = job === "pmkid"
-      ? "une capture PMKID (WPA*01*)"
-      : "une capture de handshake WPA2 (WPA*02*)";
-    if (!confirm(`Tenter ${what} sur « ${p.ssid} » (canal ${p.ch}, ${p.dur} s) ?`)) return;
-    const rid = await send(job, p);
-    if (rid == null) return;
-    openJobConsole({
-      job,
-      title: `${label} — ${p.ssid}`,
-      subtitle: job === "pmkid"
-        ? "Capture PMKID (EAPOL M1) · hash WPA*01*"
-        : "Capture WPA2 M1+M2 · hash WPA*02*",
+    startCaptureJob({
       device: state.deviceId,
-      rid,
-      fields: [
-        ["BSSID", p.bssid], ["SSID", p.ssid], ["Canal", String(p.ch)],
-        ["Écoute", `${p.dur} s`], ["Module", state.deviceId],
-      ],
+      bssid: p.bssid, ssid: p.ssid, ch: p.ch,
+      pmkidDur: p.dur, hsDur: p.dur,
     });
     syncLabButtons();
-  }
-
-  root.querySelector("#cm-pmkid-run").addEventListener("click", () => runCapture("pmkid"));
-  root.querySelector("#cm-handshake-run").addEventListener("click", () => runCapture("handshake"));
+  });
 
   /* ------------------------------ purge ------------------------------ */
   function renderCounts() {
