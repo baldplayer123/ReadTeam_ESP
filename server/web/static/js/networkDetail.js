@@ -2,7 +2,7 @@
 import { getNetwork, getHistory, sendCommand } from "./api.js";
 import {
   esc, ago, num, mfgrName, band, secClass, rssiClass, rssiBars, rssiMeter, copyToClipboard,
-  setBusy, armButton,
+  setBusy, armButton, wpa2CaptureSupport,
 } from "./ui/dom.js";
 import { openDrawer, closeDrawer } from "./ui/drawer.js";
 import { timeSeries } from "./ui/charts.js";
@@ -49,8 +49,25 @@ export async function showNetwork(mac, type, ctx) {
     const hasChan = net.channel != null;
     const hasSsid = !!net.ssid;
     const deauthOn = isWifi && hasDev && hasChan;
-    const wpaOn = isWifi && hasDev && hasChan && hasSsid;
-    const blockReason = !hasDev ? "aucun module sélectionné" : !hasChan ? "canal inconnu" : !hasSsid ? "SSID masqué" : "";
+    const blockReason = !hasDev ? "aucun module sélectionné" : !hasChan ? "canal inconnu" : "";
+    const compat = wpa2CaptureSupport(net.auth);
+    const capBlock = !hasDev ? "aucun module sélectionné"
+      : !hasChan ? "canal inconnu"
+      : !hasSsid ? "SSID masqué"
+      : compat.status === "incompatible" ? `cible incompatible : ${compat.reason}`
+      : "";
+    const wpaOn = isWifi && !capBlock;
+    const capHint = compat.transition ? " · mode transition WPA2/WPA3 : négociation WPA2-PSK requise"
+      : compat.status === "unknown" ? " · compatibilité WPA2-PSK à confirmer" : "";
+    const capSub = compat.transition ? " · WPA2 à négocier"
+      : compat.status === "unknown" ? " · à confirmer" : "";
+    const capNote = compat.status === "incompatible"
+      ? `<p class="labo-note">Captures PMKID et Handshake indisponibles : ${esc(compat.reason)}.</p>`
+      : compat.status === "unknown"
+        ? `<p class="labo-note">AuthMode indéterminé : compatibilité WPA2-PSK à confirmer avant de lancer une capture.</p>`
+        : compat.transition
+          ? `<p class="labo-note">Mode transition WPA2/WPA3 : la station doit négocier WPA2-PSK pour que la capture aboutisse.</p>`
+          : "";
 
     const detailRows = [
       ["Observations", num(net.seen)],
@@ -97,15 +114,16 @@ export async function showNetwork(mac, type, ctx) {
             <span class="la-title">Deauth</span>
             <span class="la-sub">${esc(deauthOn ? `15 s · canal ${net.channel}` : blockReason)}</span>
           </button>
-          <button type="button" class="labo-act" id="pmkid-target" ${wpaOn ? "" : "disabled"} title="${esc(wpaOn ? "Capturer un PMKID seul · 15 s · hash WPA*01*" : blockReason)}">
+          <button type="button" class="labo-act" id="pmkid-target" ${wpaOn ? "" : "disabled"} title="${esc(wpaOn ? `Capturer un PMKID seul · 15 s · hash WPA*01*${capHint}` : capBlock)}">
             <span class="la-title">PMKID</span>
-            <span class="la-sub">${esc(wpaOn ? "15 s · WPA*01*" : blockReason)}</span>
+            <span class="la-sub">${esc(wpaOn ? `15 s · WPA*01*${capSub}` : capBlock)}</span>
           </button>
-          <button type="button" class="labo-act" id="handshake-target" ${wpaOn ? "" : "disabled"} title="${esc(wpaOn ? "Capturer un handshake WPA2 M1+M2 seul · 20 s · hash WPA*02*" : blockReason)}">
+          <button type="button" class="labo-act" id="handshake-target" ${wpaOn ? "" : "disabled"} title="${esc(wpaOn ? `Capturer un handshake WPA2 M1+M2 seul · 20 s · hash WPA*02*${capHint}` : capBlock)}">
             <span class="la-title">Handshake</span>
-            <span class="la-sub">${esc(wpaOn ? "20 s · WPA*02*" : blockReason)}</span>
+            <span class="la-sub">${esc(wpaOn ? `20 s · WPA*02*${capSub}` : capBlock)}</span>
           </button>
         </div>
+        ${capNote}
         <p class="labo-note">Deux captures indépendantes sur cette cible : le PMKID (WPA*01*) ou le handshake M1+M2 (WPA*02*). Chaque console affiche son propre hash et le rend copiable en un clic.</p>
       </section>` : "";
 
@@ -209,6 +227,14 @@ export async function showNetwork(mac, type, ctx) {
         return toast({
           title: "SSID masqué",
           sub: `La capture ${pmkid ? "PMKID" : "Handshake"} exige le SSID en clair.`,
+          kind: "warn",
+        });
+      }
+      const compat = wpa2CaptureSupport(net.auth);
+      if (compat.status === "incompatible") {
+        return toast({
+          title: "Cible incompatible",
+          sub: `Captures WPA2-PSK indisponibles : ${compat.reason}.`,
           kind: "warn",
         });
       }

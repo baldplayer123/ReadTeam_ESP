@@ -3,7 +3,7 @@
 // evil (portail captif), deauth, pmkid, handshake, sta, purge. Le suivi passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
-import { esc, clock, num, debounce, setBusy, armButton, disarmButton } from "../ui/dom.js";
+import { esc, clock, num, debounce, setBusy, armButton, disarmButton, wpa2CaptureSupport } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 import { openJobConsole, reopenJobConsole, jobConsoleState } from "../ui/jobConsole.js";
 
@@ -306,6 +306,7 @@ export function mount(root, ctx) {
               <span class="cfg-h">hash WPA*02*</span>
             </div>
           </div>
+          <p class="note" id="cm-cap-compat" role="status" aria-live="polite">Choisissez un réseau récent ou saisissez une cible manuelle.</p>
           <div class="row">
             <button class="btn primary cap-run" id="cm-pmkid-run" title="Capturer un PMKID seul (hash WPA*01*)">
               <span class="cap-txt">Capturer PMKID</span><span class="cap-tag">WPA*01*</span>
@@ -594,6 +595,40 @@ export function mount(root, ctx) {
   syncPresets();
 
   /* ---------------------------- sélecteurs ---------------------------- */
+  const recentByMac = (mac) => {
+    const m = String(mac || "").toLowerCase();
+    return m ? recent.find((n) => String(n.mac || "").toLowerCase() === m) : null;
+  };
+
+  // Une cible absente des réseaux récents n'a pas d'AuthMode connu : indéterminé, jamais bloqué.
+  function captureTargetState() {
+    const bssid = root.querySelector("#cm-cap-bssid").value.trim();
+    const ssid = root.querySelector("#cm-cap-ssid").value.trim();
+    const known = recentByMac(bssid);
+    return { bssid, ssid, known: !!known, compat: wpa2CaptureSupport(known ? known.auth : "") };
+  }
+
+  function captureCompatText({ bssid, ssid, known, compat }) {
+    if (!bssid && !ssid) return "Choisissez un réseau récent ou saisissez une cible manuelle.";
+    if (compat.status === "incompatible") {
+      return `Captures PMKID et Handshake indisponibles : ${compat.reason}.`;
+    }
+    if (compat.transition) {
+      return "Cible compatible en mode transition WPA2/WPA3 : la station doit négocier WPA2-PSK.";
+    }
+    if (compat.status === "compatible") {
+      return "Cible compatible WPA2-PSK : captures PMKID et Handshake disponibles.";
+    }
+    return known
+      ? "AuthMode du réseau indéterminé : compatibilité WPA2-PSK à confirmer."
+      : "Cible manuelle : compatibilité WPA2-PSK à confirmer (AuthMode inconnu).";
+  }
+
+  function syncCaptureTarget() {
+    if (capCompatEl) capCompatEl.textContent = captureCompatText(captureTargetState());
+    syncCaptureButtons();
+  }
+
   function fillSelect(id, entries, placeholder) {
     const sel = document.getElementById(id);
     if (!sel) return;
@@ -617,8 +652,14 @@ export function mount(root, ctx) {
         "— réseaux récents —");
       fillSelect("cm-cap-pick",
         recent.filter((n) => n.ssid && n.channel)
-          .map((n) => [n.mac, `${n.ssid} — ${n.mac} (canal ${n.channel})`]),
+          .map((n) => ({ n, c: wpa2CaptureSupport(n.auth) }))
+          .filter(({ c }) => c.status !== "incompatible")
+          .map(({ n, c }) => [n.mac,
+            `${n.ssid} — ${n.mac} (canal ${n.channel})`
+              + (c.transition ? " · transition WPA2/WPA3"
+                : c.status === "unknown" ? " · compatibilité à confirmer" : "")]),
         "— réseaux Wi-Fi récents —");
+      syncCaptureTarget();
     } catch { /* serveur indisponible */ }
   }
 
@@ -641,7 +682,12 @@ export function mount(root, ctx) {
     root.querySelector("#cm-cap-bssid").value = n.mac;
     root.querySelector("#cm-cap-ssid").value = n.ssid || "";
     if (n.channel) root.querySelector("#cm-cap-ch").value = n.channel;
+    syncCaptureTarget();
   });
+
+  for (const sel of ["#cm-cap-bssid", "#cm-cap-ssid", "#cm-cap-ch"]) {
+    root.querySelector(sel).addEventListener("input", syncCaptureTarget);
+  }
 
   /* ----------------------------- actions ----------------------------- */
   // Retour immédiat : le bouton passe en « Envoi… » (désactivé) le temps de la requête.
@@ -688,6 +734,7 @@ export function mount(root, ctx) {
   const deauthBtn = root.querySelector("#cm-deauth-run");
   const pmkidBtn = root.querySelector("#cm-pmkid-run");
   const hsBtn = root.querySelector("#cm-hs-run");
+  const capCompatEl = root.querySelector("#cm-cap-compat");
 
   // Connexion STA : association longue, donc suivi en console immédiat.
   async function runSta(btn, ssid, pass) {
@@ -723,15 +770,23 @@ export function mount(root, ctx) {
   ];
 
   // Un travail de capture en cours se rouvre au clic ; sinon le bouton rappelle son action.
+  // Une cible explicitement incompatible neutralise les deux boutons (le suivi reste joignable).
   function syncCaptureButtons() {
     const st = jobConsoleState();
+    const { compat } = captureTargetState();
+    const blocked = compat.status === "incompatible";
     for (const { job, btn, idle, hint } of CAP_BUTTONS) {
       if (btn.classList.contains("is-busy")) continue;
       const label = btn.querySelector(".cap-txt");
       if (!label) continue;
       const running = st.exists && !st.ended && st.job === job;
       label.textContent = running ? "Ouvrir le suivi" : idle;
-      btn.title = running ? `${st.title} — en cours` : hint;
+      btn.disabled = !running && blocked;
+      btn.title = running ? `${st.title} — en cours`
+        : blocked ? `Capture impossible : ${compat.reason}`
+        : compat.transition ? `${hint} · mode transition WPA2/WPA3 : négociation WPA2-PSK requise`
+        : compat.status === "unknown" ? `${hint} · compatibilité WPA2-PSK à confirmer`
+        : hint;
     }
   }
 
@@ -861,7 +916,8 @@ export function mount(root, ctx) {
       toast({ title: "Canal requis (1–196)", kind: "warn" });
       return null;
     }
-    return { bssid, ssid, ch };
+    const known = recentByMac(bssid);
+    return { bssid, ssid, ch, compat: wpa2CaptureSupport(known ? known.auth : "") };
   }
 
   // Envoie uniquement la commande du bouton cliqué : ni « capture », ni bascule vers l'autre type.
@@ -882,6 +938,14 @@ export function mount(root, ctx) {
     if (!state.deviceId) return toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
     const target = readCaptureTarget();
     if (!target) return;
+    if (target.compat.status === "incompatible") {
+      syncCaptureTarget();
+      return toast({
+        title: "Cible incompatible",
+        sub: `Captures WPA2-PSK indisponibles : ${target.compat.reason}.`,
+        kind: "warn",
+      });
+    }
     const pmkid = job === "pmkid";
     const dur = Number(root.querySelector(pmkid ? "#cm-pmkid-dur" : "#cm-hs-dur").value);
     const restore = setBusy(btn, "Envoi…");

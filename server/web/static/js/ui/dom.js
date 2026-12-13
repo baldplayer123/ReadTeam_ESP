@@ -162,6 +162,55 @@ export function secClass(auth) {
   return "";
 }
 
+/**
+ * Compatibilité d'une cible Wi-Fi avec les captures PMKID et Handshake WPA2-PSK.
+ * `auth` est la chaîne AuthMode WiGLE de wifi_caps_str() ("[WPA2-PSK-CCMP][ESS]"…),
+ * les formes courtes de wifi_auth_str() ("WPA2", "WPA2/WPA3", "OPEN"…) étant acceptées.
+ * Garde-fou UX : la déclaration de l'AP ne prouve pas la négociation effective côté station.
+ * Retourne { status, transition, reason } avec status ∈ "compatible" | "unknown" | "incompatible".
+ */
+export function wpa2CaptureSupport(auth) {
+  const raw = String(auth ?? "").trim();
+  const a = raw.toUpperCase();
+  const token = a.replace(/[[\]]/g, "").trim();
+  const unknown = () => ({
+    status: "unknown", transition: false, reason: "AuthMode WiGLE indéterminé",
+  });
+  const incompatible = (reason) => ({ status: "incompatible", transition: false, reason });
+
+  if (raw === "" || raw === "?" || /^(?:UNKNOWN|INCONNU|INCONNUE|\(INCONNU\))$/.test(token)) {
+    return unknown();
+  }
+
+  const enterprise = /EAP|ENTERPRISE|802\.?1X/.test(a);
+  // WPA2-PSK explicite, ou nom court « WPA2 » / « WPA2/WPA3 » (jamais WPA2-EAP).
+  const psk2 = /WPA2[-\s]?PSK/.test(a)
+    || (/WPA2/.test(a) && !/WPA2[-\s]?(?:EAP|ENT)/.test(a) && !enterprise);
+  const wpa3 = /WPA3|\bSAE\b/.test(a);
+  const transition = psk2 && wpa3 && !enterprise;
+
+  if (psk2) {
+    return transition
+      ? {
+        status: "compatible", transition: true,
+        reason: "WPA2/WPA3 en mode transition : la station doit négocier WPA2-PSK",
+      }
+      : { status: "compatible", transition: false, reason: "WPA2-PSK" };
+  }
+  if (enterprise) return incompatible("Enterprise (EAP/802.1X)");
+  if (wpa3) return incompatible("WPA3-SAE seul");
+  if (/\bOWE\b/.test(a)) return incompatible("OWE");
+  if (/\bWEP\b/.test(a)) return incompatible("WEP");
+  if (/WPA[-\s]?PSK/.test(a)) return incompatible("WPA1 seul");
+  if (/\bWAPI\b/.test(a)) return incompatible("WAPI-PSK");
+  if (/\bDPP\b/.test(a)) return incompatible("DPP");
+
+  // [ESS] accompagne toutes les chaînes WiGLE : ouvert seulement si rien d'autre.
+  const bare = a.replace(/\[(?:ESS|WPS)\]/g, "").trim();
+  if (bare === "" || /\bOPEN\b/.test(a)) return incompatible("réseau ouvert");
+  return unknown();
+}
+
 export const mfgrName = (id, companies) =>
   id == null ? "—" : companies.get(id) || `0x${Number(id).toString(16).padStart(4, "0")}`;
 
