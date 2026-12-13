@@ -57,3 +57,23 @@ ne valent pas validation Hashcat ni recette complète.
 - [ ] Décider si la capture doit être chiffrée/limitée côté serveur avant un usage hors lab.
 - [ ] Même règle pour `handshake` : le hash `WPA*02*` publié sur `ack` permet un craquage hors
       ligne du mot de passe, il est stocké tel quel en SQLite.
+
+## Perspectives et évolutions (V2)
+
+Pistes de durcissement et d'extension identifiées pour la suite du projet :
+
+- **Authentification cryptographique des commandes C2 (HMAC-SHA256 + anti-rejeu NVS)** :
+  signer chaque commande MQTT (`ecole/<id>/cmd`) avec une clé partagée (`secrets.h` côté ESP32-C5,
+  secrets sops côté C2) et un compteur monotone `rid` persisté en NVS afin d'empêcher toute
+  injection ou rejeu de commande, même en cas de compromission du broker.
+- **Transport MQTT sur TLS (port 8883) + mbedTLS en PSRAM** :
+  chiffrer la liaison 4G ↔ Mosquitto avec vérification du certificat serveur et déport des tampons
+  mbedTLS en PSRAM pour préserver la RAM interne.
+- **Mises à jour OTA distantes via 4G** :
+  passer à une table de partitions dual OTA (`ota_0` / `ota_1`) avec rollback automatique en cas
+  d'échec au boot (temps de transfert estimé ≈ 2,5 min à 115 200 bauds pour un binaire de ~1,5 Mo).
+- **Reconnaissance passive étendue** :
+  - **Scanner WPS passif** : lecture des attributs WPS dans les trames beacon/probe (fabricant,
+    modèle, verrouillage WPS) sans perturbation radio.
+  - **Détection passive BLE** : identification de trackers (AirTag, SmartTag, Tile) et de profils
+    BLE connus en mode observateur pur.
