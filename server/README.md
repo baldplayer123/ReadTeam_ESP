@@ -8,7 +8,7 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
 | `wigle` | fichier WiGLE CSV 1.6 complet | observations, réseaux agrégés, carte |
 | `sessions` | résumé JSON de session | onglet Sessions |
 | `ack` | réponse JSON à une commande | onglet Commandes, état du module |
-| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"status"\|"evil"\|"pause"\|"resume"\|"sta","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin lab, pause/reprise, connexion STA) |
+| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"status"\|"evil"\|"deauth"\|"pause"\|"resume"\|"sta","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin et deauth lab, pause/reprise, connexion STA) |
 
 - `mqtt/` : Mosquitto, mot de passe + ACL par compte, **sans TLS** pour l'instant (port 1883).
 - `web/` : FastAPI + paho-mqtt + SQLite ; page `static/` qui se met à jour seule (fetch toutes les 5 s).

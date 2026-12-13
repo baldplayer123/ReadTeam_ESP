@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_wifi_types.h"
@@ -13,7 +14,8 @@ typedef struct {
     const char *name;                 // pour les logs et l'état (courte)
     wifi_mode_t needs;                // mode appliqué par l'arbitre avant run() (WIFI_MODE_NULL : aucun)
     esp_err_t (*run)(void *arg);      // cycle de vie complet ; sonde radio_should_stop() s'il dure
-    void *arg;                        // contexte du travail (statique, reste valide pendant l'exécution)
+    void *arg;                        // contexte copié par radio_submit() dans la file
+    size_t arg_size;                  // taille du contexte ; 0 si arg == NULL
     uint32_t max_s;                   // durée max ; 0 = pas d'échéance (arrêt explicite)
 } radio_job_t;
 

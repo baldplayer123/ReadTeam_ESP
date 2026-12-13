@@ -173,7 +173,7 @@ def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
         return True
 
 
-ALLOWED_CMDS = ("scan", "interval", "status", "evil", "pause", "resume", "sta")
+ALLOWED_CMDS = ("scan", "interval", "status", "evil", "deauth", "pause", "resume", "sta")
 
 
 class Command(BaseModel):
@@ -182,6 +182,9 @@ class Command(BaseModel):
     s: int | None = None
     dur: int | None = None
     ssid: str | None = None
+    bssid: str | None = None
+    sta: str | None = None
+    ch: int | None = None
     pass_: str | None = Field(default=None, alias="pass")
     model_config = ConfigDict(populate_by_name=True)
 
@@ -201,6 +204,20 @@ def command(c: Command):
         if c.s != 0 and not (60 <= c.s <= 3600):
             raise HTTPException(400, "intervalle hors bornes (0 ou 60–3600 s)")
         payload["s"] = c.s
+    elif c.cmd == "deauth":
+        if not c.bssid or not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", c.bssid):
+            raise HTTPException(400, "BSSID invalide (aa:bb:cc:dd:ee:ff)")
+        if c.ch is None or not (1 <= c.ch <= 196):
+            raise HTTPException(400, "canal requis (1–196)")
+        if c.dur is not None and not (1 <= c.dur <= 60):
+            raise HTTPException(400, "durée hors bornes (1–60 s)")
+        if c.sta and not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", c.sta):
+            raise HTTPException(400, "MAC client invalide (aa:bb:cc:dd:ee:ff)")
+        payload["bssid"] = c.bssid.lower()
+        payload["ch"] = c.ch
+        payload["dur"] = c.dur if c.dur else 15
+        if c.sta:
+            payload["sta"] = c.sta.lower()
     elif c.cmd == "evil":
         dur = c.dur if c.dur and 0 < c.dur <= 86400 else 600
         payload["dur"] = dur

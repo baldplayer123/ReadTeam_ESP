@@ -9,6 +9,10 @@
 // les identifiants soumis au C2. Durée dur_s (0 = MAINT_TIMEOUT_S).
 esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s);
 
+// Deauth (lab) : rafales de désauthentification 802.11 vers le BSSID ciblé, sur son canal.
+// `bssid` au format aa:bb:cc:dd:ee:ff ; `dur_s` borné à DEAUTH_MAX_S.
+esp_err_t job_submit_deauth(const char *bssid, const char *client, uint32_t channel, uint32_t dur_s);
+
 // Pause : tient la radio au repos jusqu'à la commande resume (radio_stop_current()).
 esp_err_t job_submit_pause(void);
 

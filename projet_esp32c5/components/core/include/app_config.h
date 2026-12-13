@@ -36,7 +36,7 @@
 #define MODEM_TASK_PRIO      5
 #define MODEM_SYNC_TRIES     15         // essais de AT (1 s d'écart) au démarrage
 #define MODEM_PIN_WAIT_S     10         // attente de CPIN: READY après envoi du PIN
-#define MODEM_SIM_WAIT_S     15         // SIM lisible (AT+CPIN?) après le démarrage du modem
+#define MODEM_SIM_WAIT_S     45         // SIM lisible (AT+CPIN?) après le démarrage du modem
 #define MODEM_REG_TIMEOUT_S  60         // attente de l'enregistrement réseau (AT+CEREG?)
 #define MODEM_IP_TIMEOUT_MS  90000      // F3-01 : IP en moins de 90 s
 
@@ -104,6 +104,7 @@
 #define RADIO_TASK_PRIO      4
 #define RADIO_TASK_STACK     4096
 #define RADIO_QUEUE_LEN      4          // file FIFO des travaux
+#define RADIO_JOB_ARG_MAX    128        // copie privée des paramètres de chaque travail
 #define AP_SSID              "esp32c5-cfg"   // SoftAP OUVERT (portail captif, sans mot de passe)
 #define AP_CHANNEL           6
 #define AP_MAX_CONN          4
@@ -112,6 +113,13 @@
 #define PORTAL_HTTP_STACK    4096       // pile du serveur HTTP du portail
 #define PORTAL_HTTP_SOCKETS  4          // connexions HTTP simultanées
 #define STA_TIMEOUT_S        60         // travail sta : attente de l'IP
+
+// --- travail deauth (lab) ---
+#define DEAUTH_MAX_S         60         // durée maximale d'un travail deauth
+#define DEAUTH_DEFAULT_S     15
+#define DEAUTH_BURST         16         // trames par rafale
+#define DEAUTH_BURST_MS      20         // écart entre deux trames d'une rafale
+#define DEAUTH_PERIOD_MS     100        // écart entre deux rafales
 #define MAINT_TIMEOUT_S      600
 #define CLOUD_TASK_STACK     4096
 #define CLOUD_TASK_PRIO      3

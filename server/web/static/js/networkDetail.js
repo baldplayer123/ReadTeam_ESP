@@ -1,10 +1,11 @@
 // Fiche détaillée d'un réseau (drawer) + historique RSSI. Partagé par les vues Réseaux et Carte.
-import { getNetwork, getHistory } from "./api.js";
+import { getNetwork, getHistory, sendCommand } from "./api.js";
 import { esc, ago, num, mfgrName, band, secClass, rssiClass, rssiBars } from "./ui/dom.js";
-import { openDrawer } from "./ui/drawer.js";
+import { openDrawer, closeDrawer } from "./ui/drawer.js";
 import { timeSeries } from "./ui/charts.js";
 import { state } from "./store.js";
 import { toast } from "./ui/toast.js";
+import { openJobConsole } from "./ui/jobConsole.js";
 
 const toEpoch = (s) => {
   if (!s) return null;
@@ -46,6 +47,7 @@ export async function showNetwork(mac, type, ctx) {
       <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
       <div class="row">
         ${net.lat != null ? `<button class="btn sm" id="focus-map">Centrer sur la carte</button>` : ""}
+        ${isWifi ? `<button class="btn danger sm" id="deauth-target">Deauth (lab)</button>` : ""}
       </div>
       <div class="hr"></div>
       <div class="section-title">Signal dans le temps (${pts.length} mesures)</div>
@@ -65,6 +67,25 @@ export async function showNetwork(mac, type, ctx) {
     timeSeries(document.getElementById("hist-chart"), pts, { height: 170, label: "RSSI (dBm)" });
     document.getElementById("focus-map")?.addEventListener("click", () => {
       ctx.focusOnMap(net.lat, net.lon, net.mac);
+    });
+    document.getElementById("deauth-target")?.addEventListener("click", async () => {
+      if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
+      if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
+      if (!confirm(`Lancer un deauth sur « ${net.ssid || net.mac} » (canal ${net.channel}) ? (lab uniquement)`)) return;
+      try {
+        const { rid } = await sendCommand(state.deviceId, "deauth", { bssid: net.mac, ch: net.channel, dur: 15 });
+        closeDrawer();
+        openJobConsole({
+          job: "deauth",
+          title: `Deauth — ${net.ssid || net.mac}`,
+          subtitle: "Désauthentification 802.11 · usage laboratoire",
+          device: state.deviceId,
+          rid,
+          fields: [["BSSID", net.mac], ["Canal", String(net.channel)], ["Durée", "15 s"], ["Module", state.deviceId]],
+        });
+      } catch (e) {
+        toast({ title: "Deauth refusé", sub: e.message, kind: "bad" });
+      }
     });
   } catch (e) {
     toast({ title: "Détail indisponible", sub: e.message, kind: "bad" });

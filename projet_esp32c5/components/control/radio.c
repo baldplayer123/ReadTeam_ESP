@@ -20,9 +20,19 @@
 
 static const char *TAG = "radio";
 
+typedef union {
+    max_align_t align;
+    uint8_t bytes[RADIO_JOB_ARG_MAX];
+} radio_arg_storage_t;
+
+typedef struct {
+    radio_job_t job;
+    radio_arg_storage_t arg;
+} queued_job_t;
+
 static EventGroupHandle_t g_eg;
 static SemaphoreHandle_t g_qlock;
-static radio_job_t s_q[RADIO_QUEUE_LEN];
+static queued_job_t s_q[RADIO_QUEUE_LEN];
 static int s_head, s_tail;
 static TaskHandle_t s_task;
 static volatile bool s_stop;
@@ -90,7 +100,10 @@ static void deadline_cb(void *arg)
 
 esp_err_t radio_submit(const radio_job_t *job)
 {
-    if (job == NULL || job->run == NULL || job->name == NULL) {
+    if (job == NULL || job->run == NULL || job->name == NULL ||
+        job->arg_size > RADIO_JOB_ARG_MAX ||
+        (job->arg_size != 0 && job->arg == NULL) ||
+        (job->arg_size == 0 && job->arg != NULL)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (g_qlock == NULL || s_task == NULL) {
@@ -100,7 +113,14 @@ esp_err_t radio_submit(const radio_job_t *job)
     xSemaphoreTake(g_qlock, portMAX_DELAY);
     int next = (s_tail + 1) % RADIO_QUEUE_LEN;
     if (next != s_head) {
-        s_q[s_tail] = *job;
+        queued_job_t *slot = &s_q[s_tail];
+        slot->job = *job;
+        if (job->arg_size != 0) {
+            // Le contexte appartient à la file : une nouvelle soumission ne peut plus écraser
+            // les paramètres d'un travail déjà en attente.
+            memcpy(slot->arg.bytes, job->arg, job->arg_size);
+            slot->job.arg = slot->arg.bytes;
+        }
         s_tail = next;
         err = ESP_OK;
     }
@@ -113,12 +133,17 @@ esp_err_t radio_submit(const radio_job_t *job)
     return err;
 }
 
-static bool dequeue(radio_job_t *out)
+static bool dequeue(queued_job_t *out)
 {
     bool ok = false;
     xSemaphoreTake(g_qlock, portMAX_DELAY);
     if (s_head != s_tail) {
         *out = s_q[s_head];
+        if (out->job.arg_size != 0) {
+            // L'emplacement de file peut être réutilisé pendant run_job() : le travail courant
+            // utilise donc la copie locale de radio_task, pas le stockage de l'emplacement libéré.
+            out->job.arg = out->arg.bytes;
+        }
         s_head = (s_head + 1) % RADIO_QUEUE_LEN;
         ok = true;
     }
@@ -149,26 +174,31 @@ static void run_job(const radio_job_t *j)
     strlcpy(s_cur, j->name, sizeof s_cur);
     xEventGroupSetBits(g_eg, RADIO_HELD);
 
+    esp_err_t err = ESP_ERR_TIMEOUT;
     if ((xEventGroupWaitBits(g_eg, SCAN_PARKED, pdFALSE, pdTRUE,
                              pdMS_TO_TICKS(SESSION_MAX_MS + 5000)) & SCAN_PARKED) == 0) {
-        ESP_LOGW(TAG, "%s : scan_task pas garée dans le délai, on continue", s_cur);
-    }
-
-    if (j->needs != WIFI_MODE_NULL) {
-        esp_err_t e = esp_wifi_set_mode(j->needs);
-        if (e != ESP_OK) {
-            ESP_LOGW(TAG, "%s : mode %d refusé (%s)", s_cur, (int)j->needs, esp_err_to_name(e));
+        // Ne jamais changer de mode pendant que le scan peut encore utiliser la radio.
+        ESP_LOGE(TAG, "%s : scan_task pas garée dans le délai, travail annulé", s_cur);
+    } else {
+        err = ESP_OK;
+        if (j->needs != WIFI_MODE_NULL) {
+            err = esp_wifi_set_mode(j->needs);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "%s : mode %d refusé (%s), travail annulé", s_cur,
+                         (int)j->needs, esp_err_to_name(err));
+            }
         }
+        if (err == ESP_OK) {
+            if (j->max_s) {
+                esp_timer_start_once(s_deadline, (uint64_t)j->max_s * 1000000ULL);
+            }
+            ESP_LOGI(TAG, "travail \"%s\" : radio acquise", s_cur);
+            err = j->run(j->arg);
+        }
+        esp_timer_stop(s_deadline);
+        restore_scan_wifi();
     }
-    if (j->max_s) {
-        esp_timer_start_once(s_deadline, (uint64_t)j->max_s * 1000000ULL);
-    }
-    ESP_LOGI(TAG, "travail \"%s\" : radio acquise", s_cur);
 
-    esp_err_t err = j->run(j->arg);
-
-    esp_timer_stop(s_deadline);
-    restore_scan_wifi();
     xEventGroupClearBits(g_eg, RADIO_HELD);
     ESP_LOGI(TAG, "travail \"%s\" : terminé (%s)", s_cur, esp_err_to_name(err));
     cloud_publish_job_state(s_cur, err);
@@ -180,12 +210,12 @@ static void radio_task(void *arg)
 {
     (void)arg;
     esp_task_wdt_add(NULL);
-    radio_job_t job;
+    queued_job_t current;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
         esp_task_wdt_reset();
-        while (dequeue(&job)) {
-            run_job(&job);
+        while (dequeue(&current)) {
+            run_job(&current.job);
         }
     }
 }

@@ -10,10 +10,10 @@
 
 ## F15 — à faire
 
-- [ ] Build debug + release (dépendance `esp_timer` de `gps` corrigée) puis tests F15-T1 à T9
-      (liste et critères dans `docs/journal.md`).
-- [ ] Portail en **réseau ouvert** : ne l'activer que pour la session de configuration (durée bornée) ;
-      les commandes `web`/`pause`/`resume`/`sta` restent réservées au C2 authentifié.
+- [ ] Build debug + release puis tests F15-T1 à T9 et T11 à T13 (critères dans `docs/journal.md`),
+      notamment T12 (copie privée des paramètres FIFO) et T13 (annulation si le scan ne se gare pas).
+- [ ] Portail `evil` en **réseau ouvert** : conserver une durée bornée ; les commandes
+      `evil`/`deauth`/`pause`/`resume`/`sta` restent réservées au C2 authentifié.
 - [ ] Trancher la durée d'inactivité du portail (`MAINT_TIMEOUT_S`, 600 s) selon l'usage terrain.
 
 ## Evil twin (lab)

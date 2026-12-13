@@ -185,8 +185,20 @@ static esp_err_t sim_unlock(void)
         if (err == ESP_OK && st != ESP_MODEM_SIM_PIN_STATE_UNKNOWN) {
             break;
         }
+        if (i % 5 == 0) {                       // diagnostic temporaire : évolution de AT+CPIN?
+            char raw[ESP_MODEM_C_API_STR_BUF_SIZE] = { 0 };
+            esp_err_t raw_err = esp_modem_at(s_dce, "AT+CPIN?", raw, 2000);
+            ESP_LOGW(TAG, "sonde SIM %d s : état %d, AT+CPIN? %s \"%s\"", i, (int)st,
+                     esp_err_to_name(raw_err), raw);
+        }
         ESP_LOGD(TAG, "SIM pas encore lisible (%s, état %d)", esp_err_to_name(err), (int)st);
         vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    if (err != ESP_OK || st == ESP_MODEM_SIM_PIN_STATE_UNKNOWN) {
+        char raw[ESP_MODEM_C_API_STR_BUF_SIZE] = { 0 };
+        esp_err_t raw_err = esp_modem_at(s_dce, "AT+CPIN?", raw, 2000);
+        ESP_LOGE(TAG, "SIM : état %d, AT+CPIN? -> %s, réponse \"%s\"", (int)st,
+                 esp_err_to_name(raw_err), raw);
     }
     ESP_RETURN_ON_ERROR(err, TAG, "SIM absente ou illisible après %d s (AT+CPIN?)", MODEM_SIM_WAIT_S);
 

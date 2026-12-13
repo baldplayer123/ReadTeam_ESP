@@ -216,11 +216,17 @@ server/              (racine du dépôt) broker Mosquitto + tableau de bord, voi
 #define RADIO_TASK_PRIO      4
 #define RADIO_TASK_STACK     4096
 #define RADIO_QUEUE_LEN      4          // file FIFO des travaux
+#define RADIO_JOB_ARG_MAX    128        // copie privée des paramètres de chaque travail
 #define AP_SSID              "esp32c5-cfg"
 // SoftAP ouvert : pas de mot de passe (portail captif)
 #define AP_CHANNEL           6
 #define AP_MAX_CONN          4
 #define PORTAL_DNS_STACK     3072       // tâche DNS captif, vit le temps du travail portal
+#define DEAUTH_MAX_S         60         // durée maximale d'un travail deauth
+#define DEAUTH_DEFAULT_S     15
+#define DEAUTH_BURST         16         // trames par rafale
+#define DEAUTH_BURST_MS      20         // écart entre deux trames d'une rafale
+#define DEAUTH_PERIOD_MS     100        // écart entre deux rafales
 #define MAINT_TIMEOUT_S      600
 #define CLOUD_TASK_STACK     4096
 #define CLOUD_TASK_PRIO      3
@@ -2964,7 +2970,7 @@ if len(mins) >= 20:
 
 **Objectif.** Faire de la radio Wi-Fi une ressource à propriétaire unique. Le scan en est le propriétaire par défaut ; toute autre fonction qui a besoin du Wi-Fi (portail de maintenance, connexion à un réseau, et plus tard OTA, sniffer…) est un **travail** qui emprunte la radio via un arbitre, s'exécute seul, puis la rend ; le scan reprend alors à l'identique. Tout passe par un seul point de contrôle, ce qui rend l'ajout de fonctions local et sûr.
 
-**Périmètre.** Projet de master cybersécurité, preuve de concept, matériel et réseaux de l'étudiant uniquement. Cette section couvre l'arbitre, le portail de configuration et de contrôle (premier travail) et la connexion du boîtier à ses propres réseaux. Elle **ne couvre pas** l'injection de trames brutes (deauth, trames forgées). Elle **couvre** en revanche le portail de configuration et un travail `evil` qui clone un SSID (page de connexion factice, identifiants remontés sur `ack`) — usage laboratoire/matériel autorisé uniquement, voir le cadre d'usage.
+**Périmètre.** Projet de master cybersécurité, preuve de concept, matériel et réseaux de l'étudiant uniquement. Cette section couvre l'arbitre, un travail `evil` qui clone un SSID (page de connexion factice, identifiants remontés sur `ack`), la connexion du boîtier à ses propres réseaux et un travail `deauth` borné — usage laboratoire/matériel autorisé uniquement, voir le cadre d'usage.
 
 **Exigences**
 
@@ -2973,19 +2979,22 @@ if len(mins) >= 20:
 | F15-01 | Un seul propriétaire de la radio à la fois ; le scan est le propriétaire par défaut. Tout accès `esp_wifi` de mode passe par l'arbitre (`radio_task`). | DOIT | T, I |
 | F15-02 | `radio_submit(job)` met un travail en file ; le handler MQTT ne fait qu'appeler `radio_submit()` ou `radio_stop_current()` et répond `pending`. | DOIT | T |
 | F15-03 | L'arbitre n'acquiert la radio qu'au point de repos de `scan_task` (fin de la session en cours) ; jamais en plein scan. | DOIT | T |
-| F15-04 | Chaque travail déclare le mode `esp_wifi` dont il a besoin ; après lui, l'arbitre **force** le retour en `WIFI_MODE_STA` et ré-applique les réglages de scan, même si le travail échoue. | DOIT | T |
+| F15-04 | Chaque travail déclare le mode `esp_wifi` dont il a besoin ; après acquisition et exécution, l'arbitre **force** le retour en `WIFI_MODE_STA` et ré-applique les réglages de scan, même si le travail échoue. | DOIT | T |
 | F15-05 | Travail `evil` : SoftAP **ouvert** clonant un SSID fourni, DHCP, DNS → boîtier, redirection des URL de détection d'OS, `esp_http_server` ; page de connexion factice (lab) qui remonte les identifiants sur `ack`. Le portail de configuration n'est plus exposé. | DOIT | T |
 | F15-06 | Chaque travail a une durée max (`max_s`) : la radio revient au scan à l'échéance ou sur `radio_stop_current()`. | DOIT | T |
 | F15-07 | Travail `sta` : connexion du boîtier à un réseau fourni, résultat renvoyé, sans perdre la liaison 4G. | DEVRAIT | T |
-| F15-08 | Sécurité : toute commande qui soumet un travail (via le C2) exige le jeton du broker (F13-07) ; le portail ouvert ne relaie que `scan` / `status` / `interval` ; durée bornée (`max_s`). | DOIT | T |
+| F15-08 | Sécurité : toute commande qui soumet un travail (via le C2) exige le jeton du broker (F13-07) ; le portail ouvert ne relaie aucune commande d'administration ; durée bornée (`max_s`). | DOIT | T |
 | F15-09 | Wi-Fi gardé initialisé (pas de `deinit` entre travaux) ; le BLE et la 4G continuent pendant un travail. | DOIT | T |
 | F15-10 | Aucune session perdue ni redémarrage lors des transitions ; pic de RAM borné par le travail le plus lourd (exclusivité). | DOIT | T, A |
+| F15-11 | Travail `deauth` (lab) : cible et canal validés, durée bornée, retour au scan et résultat sur `ack`. | DOIT | T |
+| F15-12 | La FIFO possède une copie privée des paramètres de chaque travail ; si le scan ne se gare pas ou si le mode est refusé, le travail est annulé sans toucher la radio. | DOIT | T, I |
 
 **Possible / pas possible.** Une seule radio Wi-Fi : exclusivité stricte, un travail à la fois. Un travail qui ouvre un SoftAP ou se connecte en STA verrouille le canal : le scan ne peut pas tourner en même temps, d'où la pause. Le BLE (NimBLE) et la 4G (UART du modem) sont indépendants et continuent. L'exclusivité a un avantage : le pic de RAM n'est jamais « scan + tous les travaux » mais « scan + le travail le plus lourd », donc on dimensionne pour le pire travail seul. Une variante de scan (canal précis, dwell plus long) **n'est pas** un travail : c'est du scan paramétré, ça étend F8 sans passer par l'arbitre. Une fonction purement BLE ne passe pas non plus par l'arbitre Wi-Fi.
 
 **Modèle** — `components/control/include/radio.h`
 
 ```c
+#include <stddef.h>
 #include "esp_wifi_types.h"
 #include "esp_err.h"
 
@@ -2993,7 +3002,8 @@ typedef struct {
     const char *name;                 // pour les logs et l'état
     wifi_mode_t needs;                 // mode pré-appliqué par l'arbitre (APSTA, STA…)
     esp_err_t (*run)(void *arg);       // cycle de vie complet du travail ; rend la main quand il a fini
-    void      *arg;
+    void      *arg;                    // copié dans la FIFO par radio_submit()
+    size_t     arg_size;               // taille de la copie ; 0 si arg == NULL
     uint32_t   max_s;                  // retour forcé au scan ; 0 = pas d'échéance (arrêt explicite)
 } radio_job_t;
 
@@ -3009,9 +3019,9 @@ void      radio_wdt_reset(void);       // nourrit le watchdog depuis un travail
 
 **Déroulé d'un travail** (acquérir → exécuter → rendre)
 
-1. Une commande (F13) appelle `radio_submit()` : le travail entre en file, `radio_task` est réveillée, le handler répond `pending`. Rien ne touche la radio.
-2. `radio_task` prend le travail, lève `RADIO_HELD` et attend que `scan_task` se gare (bit `SCAN_PARKED`). Si `scan_task` est au milieu d'une session, elle la **termine** d'abord (F15-03) ; l'arbitre attend au plus une session.
-3. `scan_task` garée, l'arbitre applique le mode demandé (`esp_wifi_set_mode(needs)`), arme l'échéance `max_s`, puis appelle `job->run()`.
+1. Une commande (F13) appelle `radio_submit()` : le travail et **une copie de ses paramètres** entrent en file, `radio_task` est réveillée, le handler répond `pending`. Rien ne touche la radio.
+2. `radio_task` prend le travail, lève `RADIO_HELD` et attend que `scan_task` se gare (bit `SCAN_PARKED`). Si `scan_task` est au milieu d'une session, elle la **termine** d'abord (F15-03) ; l'arbitre attend au plus une session. Au-delà, il annule le travail avec `ESP_ERR_TIMEOUT`, sans changer le mode Wi-Fi.
+3. `scan_task` garée, l'arbitre applique le mode demandé (`esp_wifi_set_mode(needs)`), arme l'échéance `max_s`, puis appelle `job->run()`. Si le mode est refusé, le travail est annulé sans appeler `run()`.
 4. `run()` vit tant qu'il a la radio (le portail sert jusqu'à inactivité ou `stop` ; un OTA télécharge puis rend). Il sonde `radio_should_stop()` et nourrit le watchdog.
 5. À son retour, l'arbitre **force** `WIFI_MODE_STA` et ré-applique pays/bande (filet, même si le travail a échoué), puis efface `RADIO_HELD`. `scan_task` reprend sa boucle ; rien n'a été détruit, donc elle repart à l'identique.
 
@@ -3035,9 +3045,18 @@ void      radio_wdt_reset(void);       // nourrit le watchdog depuis un travail
 #define QDEPTH RADIO_QUEUE_LEN
 
 static const char *TAG = "radio";
+typedef union {
+    max_align_t align;
+    uint8_t bytes[RADIO_JOB_ARG_MAX];
+} radio_arg_storage_t;
+typedef struct {
+    radio_job_t job;
+    radio_arg_storage_t arg;
+} queued_job_t;
+
 static EventGroupHandle_t g_eg;
 static SemaphoreHandle_t  g_qlock;
-static radio_job_t s_q[QDEPTH];
+static queued_job_t s_q[QDEPTH];
 static int s_head, s_tail;
 static TaskHandle_t s_task;
 static volatile bool s_stop;
@@ -3048,7 +3067,7 @@ void radio_scan_gate(void)
 {
     while (xEventGroupGetBits(g_eg) & RADIO_HELD) {
         xEventGroupSetBits(g_eg, SCAN_PARKED);
-        xEventGroupWaitBits(g_eg, RADIO_HELD, pdFALSE, pdTRUE, pdMS_TO_TICKS(2000));  // réveil régulier
+        vTaskDelay(pdMS_TO_TICKS(250));  // RADIO_HELD vaut déjà 1 : ne pas l'attendre ici
         esp_task_wdt_reset();
     }
     xEventGroupClearBits(g_eg, SCAN_PARKED);
@@ -3061,24 +3080,41 @@ void radio_touch(uint32_t s) { if (s) { esp_timer_stop(s_deadline); esp_timer_st
 void radio_stop_current(void){ s_stop = true; xTaskNotifyGive(s_task); }
 static void deadline_cb(void *a) { s_stop = true; }
 
-// --- soumission (handler MQTT) ---
+// --- soumission (handler MQTT) : les paramètres appartiennent ensuite à la FIFO ---
 esp_err_t radio_submit(const radio_job_t *job)
 {
+    if (!job || !job->run || !job->name || job->arg_size > RADIO_JOB_ARG_MAX ||
+        (job->arg_size && !job->arg) || (!job->arg_size && job->arg))
+        return ESP_ERR_INVALID_ARG;
     esp_err_t err = ESP_FAIL;
     xSemaphoreTake(g_qlock, portMAX_DELAY);
     int next = (s_tail + 1) % QDEPTH;
-    if (next != s_head) { s_q[s_tail] = *job; s_tail = next; err = ESP_OK; }   // sinon file pleine
+    if (next != s_head) {
+        queued_job_t *slot = &s_q[s_tail];
+        slot->job = *job;
+        if (job->arg_size) {
+            memcpy(slot->arg.bytes, job->arg, job->arg_size);
+            slot->job.arg = slot->arg.bytes;
+        }
+        s_tail = next;
+        err = ESP_OK;
+    }                                                                           // sinon file pleine
     xSemaphoreGive(g_qlock);
     if (err == ESP_OK) xTaskNotifyGive(s_task);
     else ESP_LOGW(TAG, "file de travaux pleine, \"%s\" refusé", job->name);
     return err;
 }
 
-static bool dequeue(radio_job_t *out)
+static bool dequeue(queued_job_t *out)
 {
     bool ok = false;
     xSemaphoreTake(g_qlock, portMAX_DELAY);
-    if (s_head != s_tail) { *out = s_q[s_head]; s_head = (s_head + 1) % QDEPTH; ok = true; }
+    if (s_head != s_tail) {
+        *out = s_q[s_head];
+        if (out->job.arg_size) out->job.arg = out->arg.bytes;  // copie privée de radio_task
+        s_head = (s_head + 1) % QDEPTH;
+        ok = true;
+    }
     xSemaphoreGive(g_qlock);
     return ok;
 }
@@ -3094,18 +3130,20 @@ static void run_job(const radio_job_t *j)
 {
     s_stop = false;
     xEventGroupSetBits(g_eg, RADIO_HELD);                                    // réclame la radio
+    esp_err_t err = ESP_ERR_TIMEOUT;
     if (!(xEventGroupWaitBits(g_eg, SCAN_PARKED, pdFALSE, pdTRUE,
-                              pdMS_TO_TICKS(SESSION_MAX_MS + 5000)) & SCAN_PARKED))
-        ESP_LOGW(TAG, "scan_task pas garée dans le délai, on continue");      // dégradé, pas bloqué
-
-    if (j->needs) esp_wifi_set_mode(j->needs);
-    if (j->max_s) esp_timer_start_once(s_deadline, (uint64_t)j->max_s * 1000000);
-    ESP_LOGI(TAG, "travail \"%s\" : radio acquise", j->name);
-
-    esp_err_t err = j->run ? j->run(j->arg) : ESP_OK;                        // peut durer ; sonde radio_should_stop()
-
-    esp_timer_stop(s_deadline);
-    restore_scan_wifi();
+                              pdMS_TO_TICKS(SESSION_MAX_MS + 5000)) & SCAN_PARKED)) {
+        ESP_LOGE(TAG, "%s : scan_task pas garée, travail annulé", j->name); // échec fermé
+    } else {
+        err = j->needs ? esp_wifi_set_mode(j->needs) : ESP_OK;
+        if (err == ESP_OK) {
+            if (j->max_s) esp_timer_start_once(s_deadline, (uint64_t)j->max_s * 1000000);
+            ESP_LOGI(TAG, "travail \"%s\" : radio acquise", j->name);
+            err = j->run(j->arg);                                           // sonde radio_should_stop()
+        }
+        esp_timer_stop(s_deadline);
+        restore_scan_wifi();
+    }
     xEventGroupClearBits(g_eg, RADIO_HELD);                                  // scan_task reprend
     ESP_LOGI(TAG, "travail \"%s\" : terminé (%s)", j->name, esp_err_to_name(err));
     cloud_publish_job_state(j->name, err);                                  // -> ecole/<id>/ack
@@ -3114,11 +3152,11 @@ static void run_job(const radio_job_t *j)
 static void radio_task(void *arg)
 {
     esp_task_wdt_add(NULL);
-    radio_job_t job;
+    queued_job_t current;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
         esp_task_wdt_reset();
-        while (dequeue(&job)) run_job(&job);      // file vide => scan_task tourne librement
+        while (dequeue(&current)) run_job(&current.job); // file vide => scan libre
     }
 }
 
@@ -3183,7 +3221,7 @@ esp_err_t job_submit_portal(uint32_t dur_s)
 esp_err_t job_submit_pause(void)
 { return radio_submit(&(radio_job_t){ .name="pause", .needs=WIFI_MODE_STA, .run=job_idle, .max_s=0 }); }
 esp_err_t job_submit_sta(struct sta_arg *a)
-{ return radio_submit(&(radio_job_t){ .name="sta", .needs=WIFI_MODE_APSTA, .run=job_sta, .arg=a, .max_s=60 }); }
+{ return radio_submit(&(radio_job_t){ .name="sta", .needs=WIFI_MODE_APSTA, .run=job_sta, .arg=a, .arg_size=sizeof *a, .max_s=60 }); }
 ```
 
 Ajouter une fonction Wi-Fi plus tard = écrire un `job_xxx()` + une commande qui le soumet. L'arbitrage, la pause du scan, le switch de mode et le retour au scan sont écrits une fois ici.
@@ -3255,23 +3293,25 @@ static esp_err_t h_login(httpd_req_t *r)        // identifiants soumis -> C2 (la
 **Handler de commandes** (ajouté à `on_command()`, F13 ; jeton vérifié en amont) :
 
 ```c
-if (strcmp(cmd, "web") == 0) {        // {"cmd":"web","token":"...","dur":600}
+if (strcmp(cmd, "evil") == 0) {       // {"cmd":"evil","ssid":"cible","dur":600}
     const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
-    ESP_RETURN_ON_ERROR(job_submit_portal(cJSON_IsNumber(d) ? (uint32_t)d->valuedouble : 0), "main", "web");
+    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
+    ESP_RETURN_ON_ERROR(job_submit_evil(ssid->valuestring,
+                                       cJSON_IsNumber(d) ? (uint32_t)d->valuedouble : 0), "main", "evil");
     cJSON_AddStringToObject(rep, "state", "pending");  return ESP_OK;
 }
 if (strcmp(cmd, "pause")  == 0) { cJSON_AddStringToObject(rep, "state", "pending"); return job_submit_pause(); }
 if (strcmp(cmd, "resume") == 0) { radio_stop_current(); return ESP_OK; }   // arrête le travail en cours
-if (strcmp(cmd, "sta") == 0)    { /* copier ssid/pass dans un struct sta_arg statique, puis job_submit_sta() */ }
+if (strcmp(cmd, "sta") == 0)    { /* copier ssid/pass dans un struct sta_arg local, puis job_submit_sta() */ }
 ```
 
-Ordre de démarrage dans `app_main` : `radio_start()` **avant** `session_start()`. `app_config.h` : `AP_SSID`, `AP_CHANNEL`, `AP_MAX_CONN`, `MAINT_TIMEOUT_S`, `SESSION_MAX_MS`, `RADIO_TASK_PRIO`, `RADIO_TASK_STACK`, `RADIO_QUEUE_LEN`, `PORTAL_DNS_STACK`, `PORTAL_DNS_PORT`, `PORTAL_HTTP_STACK`, `PORTAL_HTTP_SOCKETS`, `STA_TIMEOUT_S` ; `secrets.h` : identifiants MQTT et PIN SIM. La page factice (`EVIL_HEAD`/`EVIL_TAIL`) est du contenu, pas un réglage : chaînes `static const` dans `portal.c`. `cloud_publish_job_state()` publie le nom du travail et son résultat sur `ack` ; `cloud_publish_capture()` publie les identifiants soumis.
+Ordre de démarrage dans `app_main` : `radio_start()` **avant** `session_start()`. `app_config.h` : `AP_SSID`, `AP_CHANNEL`, `AP_MAX_CONN`, `MAINT_TIMEOUT_S`, `SESSION_MAX_MS`, `RADIO_TASK_PRIO`, `RADIO_TASK_STACK`, `RADIO_QUEUE_LEN`, `RADIO_JOB_ARG_MAX`, `DEAUTH_MAX_S`, `DEAUTH_DEFAULT_S`, `DEAUTH_BURST`, `DEAUTH_BURST_MS`, `DEAUTH_PERIOD_MS`, `PORTAL_DNS_STACK`, `PORTAL_DNS_PORT`, `PORTAL_HTTP_STACK`, `PORTAL_HTTP_SOCKETS`, `STA_TIMEOUT_S` ; `secrets.h` : identifiants MQTT et PIN SIM. La page factice (`EVIL_HEAD`/`EVIL_TAIL`) est du contenu, pas un réglage : chaînes `static const` dans `portal.c`. `cloud_publish_job_state()` publie le nom du travail et son résultat sur `ack` ; `cloud_publish_capture()` publie les identifiants soumis.
 
 **Mise en œuvre (2026-12-07)**
 
 Implémenté dans `components/control/` : `radio.c` (arbitre + file + porte), `jobs.c` (travaux
 `evil`, `pause`, `sta`), `portal.c` (SoftAP ouvert clonant le SSID cible, DNS captif, HTTP, page de
-connexion factice). Le seul SoftAP est le travail `evil` (`{"cmd":"evil","ssid":…,"dur":…}`) :
+connexion factice). Travail `deauth` (lab) : `{"cmd":"deauth","bssid":"aa:bb:…","ch":N,"dur":≤60}` — mode STA, canal ciblé, rafales bornées (`DEAUTH_BURST`, `DEAUTH_PERIOD_MS`), aucune écriture NVS. La bibliothèque WiFi d'ESP-IDF filtrant les trames brutes 0xC0, le projet patche `libnet80211.a` (prologue de `ieee80211_raw_frame_sanity_check()` remplacé par `li a0,0 ; ret`) via `tools/patch_deauth.py`, avec sauvegarde/restauration — méthode reprise de `l3tchupkt/esp32-deauth-bypass`. Le seul SoftAP est le travail `evil` (`{"cmd":"evil","ssid":…,"dur":…}`) :
 `cloud_publish_capture()` remonte les identifiants soumis sur `ack`. Le portail de configuration
 (commande `web`) et son relais `/api/cmd` ont été retirés (décision produit) ; l'ACL du broker reste
 donc en lecture seule sur `cmd` pour le module. Ajouts : `cloud_publish_job_state()` /
@@ -3280,7 +3320,13 @@ donc en lecture seule sur `cmd` pour le module. Ajouts : `cloud_publish_job_stat
 netifs STA/AP créés dans `radio_start()`. Écarts assumés par rapport à ce chapitre : `esp_wifi` en `REQUIRES`
 public (radio.h expose `wifi_mode_t` et le contrôle d'include d'IDF 6.x l'impose) ; porte appelée aussi
 pendant l'attente d'intervalle (sinon un travail attendrait la fin de l'intervalle, jusqu'à 3600 s) ;
-`cloud_publish_job_state()` au lieu de `radio_publish_state()` ; **SoftAP ouvert sans mot de passe** (décision produit), page factice sans jeton : les seules commandes sont celles du C2 authentifié. Aucun test F15-Tx exécuté à ce jour :
+`cloud_publish_job_state()` au lieu de `radio_publish_state()` ; **SoftAP ouvert sans mot de passe** (décision produit), page factice sans jeton : les seules commandes sont celles du C2 authentifié.
+
+Revue de robustesse : `radio_job_t.arg_size` permet à la FIFO de copier chaque contexte dans son
+stockage aligné (`RADIO_JOB_ARG_MAX` = 128 o) ; les anciens tampons statiques partagés sont supprimés.
+Le travail courant utilise une copie privée, donc un emplacement de file réutilisé ne peut pas modifier
+ses paramètres. L'attente de `SCAN_PARKED` et le changement de mode sont en échec fermé : en cas
+d'échec, `run()` n'est pas appelé et le résultat est publié sur `ack`. Aucun test F15-Tx exécuté à ce jour :
 la liste et les critères sont dans `docs/journal.md`.
 
 **Étapes de dev**
@@ -3293,11 +3339,11 @@ la liste et les critères sont dans `docs/journal.md`.
 6. Deux travaux soumis coup sur coup : vérifier la sérialisation (F15-T6).
 7. Mesures RAM par travail ; vérifier le retour du minimum après chaque travail (F15-T7).
 
-**Points d'attention.** La règle d'or : **aucun composant hors `radio_task` n'appelle `esp_wifi_set_mode` ni ne démarre un SoftAP**. C'est ce qui rend l'ensemble sûr et extensible. Un `run()` qui ne sonde jamais `radio_should_stop()` tiendrait la radio pour toujours : tout travail long doit la sonder (ou être borné par `max_s`). Le retour en STA est **centralisé** dans `run_job()` : même un travail qui plante rend une radio propre. Ne jamais `esp_wifi_deinit()` entre travaux (voir le choix en F2 : garder l'init est plus stable ; `deinit` seulement comme levier mémoire ponctuel). La file de travaux est courte (`QDEPTH`) et FIFO ; si tu as besoin qu'un `resume` vide la file, ajoute un `radio_clear_queue()`. Une priorité entre travaux (OTA avant portail) est une extension : un champ `prio` et une insertion triée dans la file.
+**Points d'attention.** La règle d'or : **aucun composant hors `radio_task` n'appelle `esp_wifi_set_mode` ni ne démarre un SoftAP**. C'est ce qui rend l'ensemble sûr et extensible. Un `run()` qui ne sonde jamais `radio_should_stop()` tiendrait la radio pour toujours : tout travail long doit la sonder (ou être borné par `max_s`). Le retour en STA est **centralisé** dans `run_job()` après acquisition : même un travail qui échoue rend une radio propre ; si le scan ne se gare pas, aucun changement de mode n'est tenté. Les paramètres d'un travail doivent avoir une durée de vie limitée à la soumission : `radio_submit()` en prend immédiatement une copie de `arg_size` octets. Ne jamais `esp_wifi_deinit()` entre travaux (voir le choix en F2 : garder l'init est plus stable ; `deinit` seulement comme levier mémoire ponctuel). La file de travaux est courte (`QDEPTH`) et FIFO ; si tu as besoin qu'un `resume` vide la file, ajoute un `radio_clear_queue()`. Une priorité entre travaux (OTA avant portail) est une extension : un champ `prio` et une insertion triée dans la file.
 
-**Logs.** I : travail acquis / terminé (nom, résultat) ; SoftAP (SSID, URL) ; tentative STA et résultat. W : `scan_task` pas garée dans le délai, file pleine, authentification HTTP refusée. L'état part aussi sur `ack` / `status`.
+**Logs.** I : travail acquis / terminé (nom, résultat) ; SoftAP (SSID, URL) ; tentative STA et résultat. W : file pleine, authentification HTTP refusée. E : `scan_task` pas garée dans le délai ou mode Wi-Fi refusé, avec annulation du travail. L'état part aussi sur `ack` / `status`.
 
-**Debug.** Vérifier le portail : rejoindre le SoftAP, la fenêtre doit s'ouvrir ; sinon `http://192.168.4.1/` à la main et `esp_log_level_set("httpd_uri", ESP_LOG_DEBUG)`. `mosquitto_sub` sur `ecole/esp32c5-01/#` montre les commandes relayées par la page et les `ack` d'état des travaux. Pour voir la sérialisation, soumettre `web` puis `pause` et suivre les logs `radio`.
+**Debug.** Vérifier le portail : rejoindre le SoftAP, la fenêtre doit s'ouvrir ; sinon `http://192.168.4.1/` à la main et `esp_log_level_set("httpd_uri", ESP_LOG_DEBUG)`. `mosquitto_sub` sur `ecole/esp32c5-01/#` montre les commandes relayées par la page et les `ack` d'état des travaux. Pour voir la sérialisation, soumettre `evil` puis `pause` et suivre les logs `radio`.
 
 **RAM.** `radio_task` 4 Ko de pile. Pendant un travail, sa consommation s'ajoute : portail (HTTP ≈ 4 Ko + connexions, netif AP + DHCP, tâche DNS 3 Ko). Grâce à l'exclusivité, le pic = scan + **un** travail, jamais plus. **À mesurer** avec `diag_print_mem("job")` à l'acquisition ; sans PSRAM, le travail le plus lourd peut imposer de réduire `WIFI_MAX` / `BLE_MAX`. Vérifier que le minimum de RAM revient à son niveau après chaque travail (F15-T7).
 
@@ -3308,12 +3354,15 @@ la liste et les critères sont dans `docs/journal.md`.
 | F15-T1 | Intégration | Travail factice (attend 5 s) soumis 20 fois, scans en cours. | `scan_task` se gare puis reprend à chaque fois ; aucun watchdog ; identifiants de session continus. |
 | F15-T2 | Intégration | Comparer les paramètres de scan avant et après un travail. | Mêmes passes et intervalle ; aucune session perdue ; radio revenue en STA (vérifié par un scan réussi). |
 | F15-T3 | Système | `evil` avec un SSID de test, rejoindre le SoftAP depuis un téléphone. | SSID cloné visible, page de connexion servie, scan suspendu ; identifiants de test remontés sur `ack`. |
-| F15-T4 | Système | `web` avec `dur:60`, ne rien faire. | Retour au scan ≈ 60 s après la dernière requête HTTP ; SoftAP éteint ; scans repris. |
+| F15-T4 | Système | `evil` avec `dur:60`, ne rien faire. | Retour au scan ≈ 60 s après la dernière requête HTTP ; SoftAP éteint ; scans repris. |
 | F15-T5 | Système | `sta` vers un réseau à toi (bon puis mauvais mot de passe). | IP obtenue dans le premier cas, échec propre dans le second ; 4G et scan intacts après le travail. |
-| F15-T6 | Intégration | `web` puis `pause` soumis coup sur coup. | Sérialisés : le portail tient sa durée, puis `pause` s'exécute ; jamais deux modes radio en même temps (logs). |
+| F15-T6 | Intégration | `evil` puis `pause` soumis coup sur coup. | Sérialisés : le portail tient sa durée, puis `pause` s'exécute ; jamais deux modes radio en même temps (logs). |
 | F15-T7 | Endurance | 20 cycles scan → travail → scan (portail et sta alternés). | Minimum de RAM stable à 2 Ko près entre le 1er et le 20e retour ; aucun redémarrage. |
-| F15-T8 | Robustesse | `web` demandé pendant une session de scan. | Le travail attend la fin de la session (F15-03) avant d'ouvrir le SoftAP ; session complète. |
-| F15-T9 | Inspection | `grep -rn esp_wifi_set_mode components/ main/`. | Seul `radio.c` l'appelle (la règle d'or de F15-01). |
+| F15-T8 | Robustesse | `evil` demandé pendant une session de scan. | Le travail attend la fin de la session (F15-03) avant d'ouvrir le SoftAP ; session complète. |
+| F15-T9 | Inspection | `grep -rn esp_wifi_set_mode components/ main/`. | Seul `radio.c` l'appelle après l'initialisation de `scanners/wifi_scan.c` (la règle d'or de F15-01). |
+| F15-T11 | Système | `deauth` vers un point d'accès et un client de test autorisés. | Client déconnecté pendant les rafales ; durée bornée ; scan repris ; erreurs TX et ack vérifiés. |
+| F15-T12 | Intégration | Soumettre coup sur coup deux travaux du même type avec des paramètres différents (SSID A/B pour `evil` ou `sta`, cibles pour `deauth`). | Chaque travail utilise ses paramètres d'origine, dans l'ordre FIFO ; aucun écrasement par la seconde soumission. |
+| F15-T13 | Robustesse | Test instrumenté : empêcher `scan_task` de se garer pendant plus de `SESSION_MAX_MS + 5 s`, tout en nourrissant le TWDT. | Travail annulé avec `ESP_ERR_TIMEOUT`, aucun changement de mode, état publié sur `ack`, scan récupéré ensuite. |
 
 ## Annexe A — Récapitulatif des options et outils de debug
 
@@ -3433,7 +3482,7 @@ U = unitaire, I = intégration, S = système, R = robustesse, E = endurance, In 
 | F12 Export WiGLE | F12-01 à 10 | F12-T1 à T8 | U × 3, S × 2, R × 2, E | J4 |  |
 | F13 Commandes | F13-01 à 07 | F13-T1 à T6 | S, R × 3, I, In | J4 |  |
 | F14 Supervision | F14-01 à 07 | F14-T1 à T7 | R × 4, S, E × 2 | J5 |  |
-| F15 Radio et travaux | F15-01 à 10 | F15-T1 à T9 | I × 3, S × 3, E, R, In | J5 |  |
+| F15 Radio et travaux | F15-01 à 12 | F15-T1 à T9, T11 à T13 | I × 4, S × 4, E, R × 2, In | J5 |  |
 | **Total** | **108** | **98** | U 6, I 19, S 21, R 27, E 9, In 7, A 9 |  |  |
 
 **Jalons**

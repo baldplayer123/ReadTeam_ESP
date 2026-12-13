@@ -1,8 +1,8 @@
 // Vue Commandes : uniquement les fonctionnalités existantes (scan, état, intervalle,
-// pause/reprise, evil twin lab, STA, purge) + console de suivi modulaire.
-import { sendCommand, getAcks, clearData } from "../api.js";
+// pause/reprise, evil twin et deauth lab, STA, purge) + console de suivi modulaire.
+import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
-import { esc, clock, num } from "../ui/dom.js";
+import { esc, clock, num, debounce } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 import { openJobConsole, reopenJobConsole, jobConsoleState } from "../ui/jobConsole.js";
 
@@ -41,7 +41,8 @@ export function mount(root, ctx) {
       </div>
       <div class="card-body stack">
         <div class="row">
-          <input id="cm-evil" placeholder="SSID du réseau à cloner" style="flex:1;min-width:200px">
+          <select id="cm-evil-pick" title="SSID vus lors des derniers scans" style="min-width:120px"></select>
+          <input id="cm-evil" placeholder="SSID à cloner (liste ou saisie libre)" style="flex:1;min-width:200px">
           <select id="cm-evil-dur" title="Durée">
             <option value="120">2 min</option>
             <option value="300">5 min</option>
@@ -55,9 +56,30 @@ export function mount(root, ctx) {
     </div>
 
     <div class="card">
+      <div class="card-head"><h2>Deauth</h2><span class="spacer"></span><span class="badge warn">lab</span></div>
+      <div class="card-body stack">
+        <div class="row">
+          <select id="cm-bssid-pick" title="Réseaux vus lors des derniers scans" style="min-width:130px"></select>
+          <input id="cm-bssid" placeholder="BSSID cible (aa:bb:cc:dd:ee:ff)" style="flex:1;min-width:200px">
+          <input id="cm-ch" type="number" min="1" max="196" placeholder="canal" style="width:110px">
+          <input id="cm-sta" placeholder="client (optionnel)" style="width:170px">
+          <select id="cm-deauth-dur" title="Durée">
+            <option value="10">10 s</option>
+            <option value="15" selected>15 s</option>
+            <option value="30">30 s</option>
+            <option value="60">60 s</option>
+          </select>
+          <button class="btn danger" id="cm-deauth-run">Lancer le Deauth</button>
+        </div>
+        <p class="muted small">Rafales de désauthentification 802.11 vers le BSSID ciblé, sur son canal. Le scan est suspendu pendant le travail. Usage laboratoire / matériel autorisé uniquement.</p>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-head"><h2>Connexion STA</h2></div>
       <div class="card-body stack">
         <div class="row">
+          <select id="cm-ssid-pick" title="SSID vus lors des derniers scans" style="min-width:110px"></select>
           <input id="cm-ssid" placeholder="SSID à joindre" style="flex:1;min-width:160px">
           <input id="cm-pass" type="password" placeholder="mot de passe (vide = ouvert)" style="flex:1;min-width:160px">
           <button class="btn" data-cmd="sta">Rejoindre</button>
@@ -97,6 +119,45 @@ export function mount(root, ctx) {
   const pending = new Map(); // rid -> li
   const seen = new Set();
   let lastN = 0;
+  let recent = [];          // réseaux Wi-Fi vus récemment (pour les sélecteurs)
+
+  function fillSelect(id, entries, placeholder) {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">${esc(placeholder)}</option>` +
+      entries.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
+    if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  }
+
+  async function loadRecent() {
+    try {
+      const nets = await getNetworks({ type: "WIFI", limit: 200, sort: "last" });
+      const seenMac = new Set();
+      recent = nets.filter((n) => (seenMac.has(n.mac) ? false : (seenMac.add(n.mac), true)));
+      const ssids = [...new Set(recent.map((n) => n.ssid).filter(Boolean))].slice(0, 80);
+      fillSelect("cm-evil-pick", ssids.map((v) => [v, v]), "— SSID récents —");
+      fillSelect("cm-ssid-pick", ssids.map((v) => [v, v]), "— SSID récents —");
+      fillSelect("cm-bssid-pick",
+        recent.filter((n) => n.channel)
+          .map((n) => [n.mac, `${n.ssid || "(sans nom)"} — ${n.mac} (canal ${n.channel})`]),
+        "— réseaux récents —");
+    } catch { /* serveur indisponible */ }
+  }
+
+  document.getElementById("cm-evil-pick").addEventListener("change", (e) => {
+    if (e.target.value) document.getElementById("cm-evil").value = e.target.value;
+  });
+  document.getElementById("cm-ssid-pick").addEventListener("change", (e) => {
+    if (e.target.value) document.getElementById("cm-ssid").value = e.target.value;
+  });
+  document.getElementById("cm-bssid-pick").addEventListener("change", (e) => {
+    const n = recent.find((x) => x.mac === e.target.value);
+    if (n) {
+      document.getElementById("cm-bssid").value = n.mac;
+      if (n.channel) document.getElementById("cm-ch").value = n.channel;
+    }
+  });
 
   /* ----------------------------- journal ----------------------------- */
   function logLine(kind, text, sub = "") {
@@ -142,7 +203,10 @@ export function mount(root, ctx) {
   }
 
   async function send(cmd, extra = {}) {
-    if (!state.deviceId) return toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
+    if (!state.deviceId) {
+      toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
+      return null;
+    }
     const li = logLine("wait", `${cmd} → ${state.deviceId}`, "en attente");
     li.dataset.cmd = cmd;
     document.getElementById("cm-log").prepend(li);
@@ -187,11 +251,11 @@ export function mount(root, ctx) {
   const evilBtn = root.querySelector("#cm-evil-run");
   function syncEvilButton() {
     const st = jobConsoleState();
-    if (st.exists) {
+    if (st.exists && !st.ended) {
       evilBtn.textContent = "Ouvrir le suivi";
       evilBtn.classList.remove("danger");
       evilBtn.classList.add("primary");
-      evilBtn.title = `${st.title} — ${st.ended ? "terminé" : "en cours"}`;
+      evilBtn.title = `${st.title} — en cours`;
     } else {
       evilBtn.textContent = "Lancer l'Evil Twin";
       evilBtn.classList.add("danger");
@@ -212,7 +276,8 @@ export function mount(root, ctx) {
     }
   }
   evilBtn.addEventListener("click", async () => {
-    if (jobConsoleState().exists) {          // un suivi existe : on l'ouvre, on ne relance pas
+    const st = jobConsoleState();
+    if (st.exists && !st.ended) {            // travail en cours : on ouvre le suivi, pas de relance
       reopenJobConsole();
       return;
     }
@@ -230,6 +295,29 @@ export function mount(root, ctx) {
       fields: [["SSID cible", ssid], ["Durée", `${dur} s`], ["Module", state.deviceId]],
     });
     syncEvilButton();
+  });
+
+  root.querySelector("#cm-deauth-run").addEventListener("click", async () => {
+    const bssid = root.querySelector("#cm-bssid").value.trim();
+    const ch = Number(root.querySelector("#cm-ch").value);
+    const dur = Number(root.querySelector("#cm-deauth-dur").value);
+    if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return toast({ title: "BSSID invalide", kind: "warn" });
+    if (!ch || ch < 1 || ch > 196) return toast({ title: "Canal requis (1–196)", kind: "warn" });
+    if (!confirm(`Lancer un deauth sur ${bssid} (canal ${ch}) ? (lab uniquement)`)) return;
+    const sta = root.querySelector("#cm-sta").value.trim();
+    if (sta && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(sta)) return toast({ title: "MAC client invalide", kind: "warn" });
+    const extra = { bssid, ch, dur };
+    if (sta) extra.sta = sta;
+    const rid = await send("deauth", extra);
+    if (rid == null) return;
+    openJobConsole({
+      job: "deauth",
+      title: `Deauth — ${bssid}`,
+      subtitle: "Désauthentification 802.11 · usage laboratoire",
+      device: state.deviceId,
+      rid,
+      fields: [["BSSID", bssid], ["Canal", String(ch)], ["Durée", `${dur} s`], ["Module", state.deviceId]],
+    });
   });
 
   /* ------------------------------ purge ------------------------------ */
@@ -287,6 +375,10 @@ export function mount(root, ctx) {
   const offAck = on("ack", renderAck);
   const offSum = on("summary", renderCounts);
   const offJob = on("jobconsole", syncEvilButton);
+  const reloadRecent = debounce(loadRecent, 600);
+  const offNet = on("net", reloadRecent);
+  const offSess = on("session", reloadRecent);
+  loadRecent();
   syncEvilButton();
   renderCounts();
   loadHistory();
@@ -299,5 +391,5 @@ export function mount(root, ctx) {
     } catch { /* ignore */ }
   }, 6000);
 
-  return { destroy() { offAck(); offSum(); offJob(); clearInterval(poll); }, refresh: loadHistory };
+  return { destroy() { offAck(); offSum(); offJob(); offNet(); offSess(); clearInterval(poll); }, refresh: loadHistory };
 }

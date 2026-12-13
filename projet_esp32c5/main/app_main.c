@@ -780,6 +780,23 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         return ESP_OK;
     }
     // F15 : travaux radio (l'arbitre les sérialise et rend la radio au scan).
+    if (strcmp(cmd, "deauth") == 0) {                      // lab uniquement
+        const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
+        const cJSON *ch = cJSON_GetObjectItemCaseSensitive(req, "ch");
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
+        if (!cJSON_IsString(bssid) || bssid->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        const cJSON *sta = cJSON_GetObjectItemCaseSensitive(req, "sta");
+        const char *client = (cJSON_IsString(sta) && sta->valuestring != NULL) ? sta->valuestring : NULL;
+        uint32_t channel = (cJSON_IsNumber(ch) && ch->valuedouble > 0) ? (uint32_t)ch->valuedouble : 0;
+        uint32_t dur = (cJSON_IsNumber(d) && d->valuedouble > 0) ? (uint32_t)d->valuedouble : 0;
+        esp_err_t e = job_submit_deauth(bssid->valuestring, client, channel, dur);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
     if (strcmp(cmd, "evil") == 0) {
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
         const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");

@@ -257,10 +257,10 @@ Un core dump ancien est présent en flash (« Found core dump 11456 bytes ») : 
 ## F15 — Gestionnaire de radio et travaux (implémenté, tests à exécuter)
 
 Mise en place le 2026-12-07 : l'arbitre (`components/control/radio.c`), les travaux
-(`components/control/jobs.c` : `portal`, `pause`, `sta`) et le portail (`components/control/portal.c` :
-SoftAP ouvert clonant un SSID, DNS captif, HTTP, page de connexion factice). Ajouts :
-et `cloud_publish_job_state()` (rapport sur `ack`), `radio_scan_gate()` en haut de la boucle de
-`scan_task` et dans l'attente d'intervalle, commandes `web` / `pause` / `resume` / `sta`, netifs
+(`components/control/jobs.c` : `evil`, `deauth`, `pause`, `sta`) et le portail
+(`components/control/portal.c` : SoftAP ouvert clonant un SSID, DNS captif, HTTP, page de connexion
+factice). Ajouts : `cloud_publish_job_state()` (rapport sur `ack`), `radio_scan_gate()` en haut de la boucle de
+`scan_task` et dans l'attente d'intervalle, commandes `deauth` / `evil` / `pause` / `resume` / `sta`, netifs
 STA et AP créés une fois dans `radio_start()`.
 
 **Aucun test F15-Tx n'a encore été exécuté** (build à faire côté développeur, aucun `idf.py` ici).
@@ -269,19 +269,40 @@ Build : le contrôle d'include d'IDF 6.x a révélé une dépendance manquante p
 inclut `esp_timer.h` sans `esp_timer` dans son `CMakeLists`) ; corrigé par
 `PRIV_REQUIRES esp_timer` dans `components/gps/CMakeLists.txt`. Rebuild nécessaire.
 
+Revue de l'arbitre : la FIFO ne conservait auparavant que le pointeur `arg` vers un tampon statique
+partagé par type de travail. Deux soumissions `evil`, `deauth` ou `sta` avant exécution pouvaient donc
+faire utiliser au premier travail les paramètres du second. `radio_job_t` porte maintenant `arg_size` ;
+`radio_submit()` copie les paramètres dans un emplacement aligné appartenant à la FIFO
+(`RADIO_JOB_ARG_MAX` = 128 o), puis `radio_task` en prend une copie privée pendant l'exécution.
+Les paramètres sont des variables locales dans `job_submit_*()` et des `_Static_assert` vérifient
+leur taille. L'acquisition est aussi en échec fermé : si `scan_task` ne se gare pas dans le délai,
+le travail est annulé avec `ESP_ERR_TIMEOUT`, sans appel à `esp_wifi_set_mode()` ; un refus du mode
+Wi-Fi annule également le travail au lieu de l'exécuter dans un mauvais mode. Builds et tests à rejouer.
+
 | Test | Résultat | Détail |
 | --- | --- | --- |
 | Build debug + release | à faire | zéro avertissement attendu ; vérifier `CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y` |
 | F15-T1 travail factice 5 s ×20 | à faire | `scan_task` se gare puis reprend, sessions continues |
 | F15-T2 paramètres de scan après travail | à faire | mêmes passes / intervalle ; radio revenue en STA |
 | F15-T3 `evil` + téléphone | à faire | SSID cloné visible, page captive, capture remontée |
-| F15-T10 `evil` + téléphone | à faire | SSID cloné visible, page de connexion factice, capture reçue sur `ack` et affichée au C2 |
-| F15-T4 `web` dur 60 s sans activité | à faire | retour au scan ≈ 60 s après la dernière requête |
+| F15-T11 `deauth` | à faire | client de test déconnecté pendant les rafales ; travail borné (`DEAUTH_MAX_S`), scan repris, ack `job deauth` ; vérifier le compteur d'erreurs TX |
+| F15-T4 `evil` dur 60 s sans activité | à faire | retour au scan ≈ 60 s après la dernière requête |
 | F15-T5 `sta` bon / mauvais mot de passe | à faire | IP puis échec propre ; 4G et scan intacts |
-| F15-T6 `web` puis `pause` | à faire | sérialisation FIFO, jamais deux modes |
+| F15-T6 `evil` puis `pause` | à faire | sérialisation FIFO, jamais deux modes |
 | F15-T7 20 cycles scan → travail → scan | à faire | minimum de RAM stable à 2 Ko près |
-| F15-T8 `web` pendant une session | à faire | le travail attend la fin de la session |
+| F15-T8 `evil` pendant une session | à faire | le travail attend la fin de la session |
 | F15-T9 `grep -rn esp_wifi_set_mode components/ main/` | à faire | `radio.c` + `scanners/wifi_scan.c` (init, avant l'arbitre) — seul écart assumé |
+| F15-T12 deux travaux du même type, paramètres différents | à faire | soumettre coup sur coup deux `evil` (SSID A/B), deux `sta` ou deux `deauth` ; chaque travail utilise ses paramètres d'origine, dans l'ordre FIFO |
+| F15-T13 dépassement de l'attente `SCAN_PARKED` | à faire | test instrumenté : empêcher `scan_task` de se garer pendant > `SESSION_MAX_MS + 5 s` en nourrissant le TWDT ; ack/log `ESP_ERR_TIMEOUT`, aucun changement de mode, scan ensuite récupéré |
+
+Deauth : la bibliothèque WiFi d'ESP-IDF bloque les trames 0xC0 brutes (`wifi:unsupport frame type:
+0xc0`). L'override au lien (symbole non weak + `--allow-multiple-definition`, puis `--wrap`) ne
+suffit pas : les appels internes de la bibliothèque ne passent pas par le linker (la `.map` montrait
+la définition de `libnet80211.a`). Méthode retenue, reprise de `l3tchupkt/esp32-deauth-bypass` :
+`tools/patch_deauth.py` réécrit le prologue de `ieee80211_raw_frame_sanity_check()` dans
+`ieee80211_output.o` de `libnet80211.a` (RISC-V : `li a0,0 ; ret`), avec sauvegarde `<lib>.orig`. Trames émises : deauth (0xC0, raison 7) et disassoc (0xA0, raison 8), broadcast + client optionnel (`sta`).
+À lancer une fois par installation d'ESP-IDF, **dans l'environnement IDF** (le toolchain RISC-V y
+est exécutable), puis rebuild.
 
 Point d'attention : `esp_netif_create_default_wifi_sta()` / `wifi_ap()` sont appelés dans
 `radio_start()`, donc après `esp_wifi_start()` ; si le démarrage du SoftAP échoue, vérifier que le
