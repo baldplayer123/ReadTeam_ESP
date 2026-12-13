@@ -45,10 +45,13 @@ export function band(n) {
 
 export function secClass(auth) {
   const a = (auth || "").toUpperCase();
-  if (a.includes("[ESS]") || a.includes("OPEN") || a.includes("OWE")) return "warn";
   if (a.includes("WPA3")) return "ok";
-  if (a.includes("WPA2")) return "acc";
+  if (a.includes("WPA2") || a.includes("WPA") || a.includes("EAP")) return "acc";
   if (a.includes("WEP")) return "bad";
+  // [ESS] est présent sur toutes les chaînes WiGLE : réseau ouvert uniquement
+  // si aucun chiffrement n'est mentionné (ex. "[ESS]" seul) ou explicitement OPEN/OWE.
+  const open = a === "[ESS]" || a.includes("OPEN") || a.includes("OWE");
+  if (open && !/WPA|WEP|EAP/.test(a)) return "warn";
   return "";
 }
 

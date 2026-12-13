@@ -54,7 +54,11 @@ export function mount(root, ctx) {
     if (n.type === "BLE") return { color: "#a78bfa", fillColor: "#a78bfa" };
     const a = (n.auth || "").toUpperCase();
     if (a.includes("WPA3")) return { color: "#37b26b", fillColor: "#37b26b" };
-    if (a.includes("[ESS]") || a.includes("OWE") || a.includes("OPEN")) return { color: "#d9a032", fillColor: "#d9a032" };
+    if (a.includes("WPA2") || a.includes("WPA") || a.includes("EAP")) return { color: "#4ea1ff", fillColor: "#4ea1ff" };
+    if (a.includes("WEP")) return { color: "#ef5350", fillColor: "#ef5350" };
+    // [ESS] est présent sur toutes les chaînes WiGLE : jaune uniquement pour les réseaux réellement ouverts.
+    const open = a === "[ESS]" || a.includes("OPEN") || a.includes("OWE");
+    if (open && !/WPA|WEP|EAP/.test(a)) return { color: "#d9a032", fillColor: "#d9a032" };
     return { color: "#4ea1ff", fillColor: "#4ea1ff" };
   }
 
