@@ -245,7 +245,8 @@ static esp_err_t job_pmkid(void *arg)
 
 // Capture d'une paire M1+M2 (Hashcat 22000 type 02) : le moteur EAPOL fixe le canal, écoute en
 // promiscuous et réveille les clients déjà associés par des rafales de deauth (même trame 0xC0 que
-// le travail deauth). Le hash est publié sur ack par cloud_publish_handshake().
+// le travail deauth). Aucune association et aucune phase PMKID. Le hash est publié sur ack par
+// cloud_publish_handshake().
 
 struct handshake_arg {
     uint8_t bssid[6];
@@ -283,48 +284,6 @@ static esp_err_t job_handshake(void *arg)
     const esp_err_t pub = cloud_publish_handshake(bssid_str, a->ssid, sta_str, res.hash);
     if (pub != ESP_OK) {
         ESP_LOGW(TAG, "handshake : publication du hash impossible (%s)", esp_err_to_name(pub));
-    }
-    return e;
-}
-
-/* --------------------------- Capture unifiée --------------------------- */
-
-// PMKID d'abord (association avec mot de passe factice, aucun client coupé), puis repli
-// automatique sur la paire M1+M2 dans la même fenêtre d'écoute. Le type du hash capturé décide du
-// format d'ack : cmd « pmkid » (WPA*01*) ou cmd « handshake » (WPA*02*).
-
-struct capture_arg {
-    uint8_t bssid[6];
-    uint8_t channel;
-    uint32_t timeout_s;
-    char ssid[33];
-};
-
-_Static_assert(sizeof(struct capture_arg) <= RADIO_JOB_ARG_MAX, "paramètres capture trop grands pour la file");
-
-static esp_err_t job_capture(void *arg)
-{
-    const struct capture_arg *a = (const struct capture_arg *)arg;
-    eapol_capture_t res;
-    esp_err_t e = eapol_capture_wpa(a->bssid, a->ssid, a->channel, a->timeout_s, &res);
-    if (e != ESP_OK) {
-        ESP_LOGW(TAG, "capture : aucun hash pour « %s » (%s)", a->ssid, esp_err_to_name(e));
-        return e;
-    }
-    esp_err_t pub;
-    if (res.type == EAPOL_CAP_PMKID) {
-        ESP_LOGW(TAG, "capture : PMKID WPA*01* obtenu");
-        pub = cloud_publish_pmkid(res.bssid, a->ssid, res.hash, true);
-    } else {
-        char bssid_str[18];
-        char sta_str[18];
-        mac_str(bssid_str, res.bssid);
-        mac_str(sta_str, res.sta);
-        ESP_LOGW(TAG, "capture : handshake WPA*02* obtenu (client %s)", sta_str);
-        pub = cloud_publish_handshake(bssid_str, a->ssid, sta_str, res.hash);
-    }
-    if (pub != ESP_OK) {
-        ESP_LOGW(TAG, "capture : publication du hash impossible (%s)", esp_err_to_name(pub));
     }
     return e;
 }
@@ -538,40 +497,6 @@ esp_err_t job_submit_handshake(const char *bssid, const char *ssid, uint32_t cha
         .arg = &arg,
         .arg_size = sizeof arg,
         .max_s = timeout_s + HANDSHAKE_MARGIN_S,
-    };
-    return radio_submit(&job);
-}
-
-esp_err_t job_submit_capture(const char *bssid, const char *ssid, uint32_t channel, uint32_t timeout_s)
-{
-    uint8_t mac[6];
-    if (!parse_mac(bssid, mac)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (channel < WIFI_CHANNEL_MIN || channel > WIFI_CHANNEL_MAX) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (timeout_s == 0) {
-        timeout_s = CAPTURE_TIMEOUT_S;
-    }
-    if (timeout_s > CAPTURE_MAX_S) {
-        timeout_s = CAPTURE_MAX_S;
-    }
-    struct capture_arg arg = { 0 };
-    memcpy(arg.bssid, mac, 6);
-    strlcpy(arg.ssid, ssid, sizeof arg.ssid);
-    arg.channel = (uint8_t)channel;
-    arg.timeout_s = timeout_s;
-    const radio_job_t job = {
-        .name = "capture",
-        .needs = WIFI_MODE_STA,
-        .run = job_capture,
-        .arg = &arg,
-        .arg_size = sizeof arg,
-        .max_s = timeout_s + CAPTURE_MARGIN_S,
     };
     return radio_submit(&job);
 }
