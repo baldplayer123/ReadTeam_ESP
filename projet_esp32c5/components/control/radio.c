@@ -6,7 +6,6 @@
 #include "esp_wifi.h"
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
-#include "esp_netif.h"
 #include "esp_log.h"
 #include "radio.h"
 #include "cloud.h"
@@ -257,13 +256,8 @@ esp_err_t radio_start(void)
     if (esp_timer_create(&targs, &s_deadline) != ESP_OK) {
         return ESP_ERR_NO_MEM;
     }
-    // netifs créés une fois pour toutes avant tout changement de mode (le scan n'en crée aucun).
-    if (esp_netif_create_default_wifi_sta() == NULL) {
-        ESP_LOGW(TAG, "netif STA non créé : le travail sta sera indisponible");
-    }
-    if (esp_netif_create_default_wifi_ap() == NULL) {
-        ESP_LOGW(TAG, "netif AP non créé : le portail sera indisponible");
-    }
+    // Les netifs Wi-Fi par défaut (STA et AP) sont créés par wifi_scan_init(), avant esp_wifi_start() :
+    // les créer ici serait trop tard (WIFI_EVENT_STA_START déjà passé, DHCP STA jamais lancé).
     BaseType_t ok = xTaskCreate(radio_task, "radio_task", RADIO_TASK_STACK, NULL, RADIO_TASK_PRIO, &s_task);
     if (ok != pdPASS) {
         s_task = NULL;

@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_wifi.h"
+#include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -15,6 +16,23 @@ static const char *TAG = "wifi_scan";
 
 static bool s_ready;
 
+// F15 : les netifs par défaut doivent exister AVANT esp_wifi_start(), sinon le netif STA rate
+// WIFI_EVENT_STA_START et son client DHCP ne démarre jamais. Création unique : un second appel est
+// refusé par esp_netif, l'existence est donc vérifiée par clé d'abord.
+static esp_err_t wifi_netif_create_default(void)
+{
+    if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") == NULL &&
+        esp_netif_create_default_wifi_sta() == NULL) {
+        ESP_LOGE(TAG, "netif STA non créé");
+        return ESP_FAIL;                     // sans netif STA, ni scan ni travail sta possibles
+    }
+    if (esp_netif_get_handle_from_ifkey("WIFI_AP_DEF") == NULL &&
+        esp_netif_create_default_wifi_ap() == NULL) {
+        ESP_LOGW(TAG, "netif AP non créé : le travail evil sera indisponible");   // le scan reste utile
+    }
+    return ESP_OK;
+}
+
 esp_err_t wifi_scan_init(void)
 {
     if (s_ready) {
@@ -23,6 +41,7 @@ esp_err_t wifi_scan_init(void)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), TAG, "init");
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "stockage");     // F8-04
+    ESP_RETURN_ON_ERROR(wifi_netif_create_default(), TAG, "netifs");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "mode");
     ESP_RETURN_ON_ERROR(esp_wifi_set_country_code(WIFI_COUNTRY, true), TAG, "pays");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start");

@@ -119,6 +119,8 @@
 #define STA_TIMEOUT_S        60         // travail sta : attente de l'IP
 
 // --- travail deauth (lab) ---
+#define WIFI_CHANNEL_MIN     1          // bornes des canaux acceptés (2,4 et 5 GHz)
+#define WIFI_CHANNEL_MAX     196
 #define DEAUTH_MAX_S         60         // durée maximale d'un travail deauth
 #define DEAUTH_DEFAULT_S     15
 #define DEAUTH_BURST         16         // trames par rafale

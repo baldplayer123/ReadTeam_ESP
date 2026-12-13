@@ -19,7 +19,8 @@ typedef struct {
     uint32_t max_s;                   // durée max ; 0 = pas d'échéance (arrêt explicite)
 } radio_job_t;
 
-esp_err_t radio_start(void);              // à appeler après wifi_scan_init() et avant session_start()
+esp_err_t radio_start(void);              // à appeler après wifi_scan_init() (qui crée les netifs Wi-Fi
+                                          // avant esp_wifi_start()) et avant session_start()
 esp_err_t radio_submit(const radio_job_t *job);   // non bloquant (handler MQTT, serveur HTTP)
 void radio_stop_current(void);            // demande l'arrêt du travail en cours
 void radio_scan_gate(void);               // appelée par scan_task : se gare tant que la radio est prise
