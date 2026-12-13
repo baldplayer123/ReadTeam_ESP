@@ -32,3 +32,11 @@ esp_err_t job_submit_pause(void);
 
 // STA : connecte le boîtier à un réseau fourni (SSID + mot de passe, "" = ouvert).
 esp_err_t job_submit_sta(const char *ssid, const char *pass, uint32_t timeout_s);
+
+// LAN : connexion STA (SSID + mot de passe) puis inventaire du réseau local autorisé —
+// découverte ARP plafonnée à /24 et sondage TCP des ports usuels (22, 53, 80, 443, 445,
+// 3389, 8080, 8443) depuis l'IP obtenue par DHCP. Seul un résumé JSON (hôtes, ports ouverts,
+// statut d'isolation) est publié sur ecole/<id>/ack avec cmd:lan : aucun trafic n'est relayé.
+// La 4G reste la route par défaut (MQTT) pendant tout le travail.
+// `ssid` (1 à 32 octets), `pass` vide pour un réseau ouvert ; `dur_s` borné à LAN_DUR_MAX_S.
+esp_err_t job_submit_lan(const char *ssid, const char *pass, uint32_t dur_s);

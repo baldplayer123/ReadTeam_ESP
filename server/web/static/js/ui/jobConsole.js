@@ -12,8 +12,17 @@ const payloadHooks = new Set();
 
 const JOB_LABEL = {
   evil: "Evil Twin", deauth: "Deauth", pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
+  lan: "Inventaire LAN",
 };
 const DEFAULT_STEPS = ["Envoi au module", "En cours sur l'ESP", "Résultat"];
+
+// Statut d'isolation renvoyé par le travail lan (AP isolation / segmentation du LAN).
+const LAN_ISOLATION = {
+  non: "aucune — d'autres hôtes répondent",
+  probable: "probable — seule la passerelle répond",
+  strict: "stricte — bail /31 ou /32, aucun voisin",
+  inconnu: "indéterminée — aucune réponse",
+};
 
 // Une feature peut brancher ses propres événements sur la console.
 // Le hook reçoit (payload, { log, setState, addArtifact }) et renvoie true s'il a traité le message.
@@ -297,6 +306,29 @@ function startPoll() {
   }, 5000);
 }
 
+// Inventaire LAN : liste des hôtes et ports détectés, puis statut d'isolation.
+function renderLan(p) {
+  const hosts = Array.isArray(p.hosts) ? p.hosts : [];
+  const ports = hosts.reduce((n, h) => n + (Array.isArray(h.ports) ? h.ports.length : 0), 0);
+  stepAdvance(1, "ok");
+  log(`Bail DHCP ${p.ip ?? "?"}${p.prefix != null ? `/${p.prefix}` : ""}`
+    + ` · masque ${p.mask ?? "?"} · passerelle ${p.gw ?? "?"}${p.gw_seen ? "" : " (sans réponse ARP)"}`);
+  const dns = (Array.isArray(p.dns) ? p.dns : []).filter(Boolean);
+  if (dns.length) log(`DNS ${dns.join(" · ")}`);
+  stepAdvance(2, hosts.length ? "ok" : "bad");
+  log(`Découverte ARP : ${p.found ?? hosts.length} hôte(s) sur ${p.scanned ?? "?"} adresse(s)`);
+  for (const h of hosts) {
+    const open = Array.isArray(h.ports) ? h.ports : [];
+    log(`${h.ip ?? "?"} — ${h.mac ?? "?"} · ${h.gw ? "passerelle" : "hôte"} · `
+      + (open.length ? `ports ${open.join(", ")}` : "aucun port ouvert"), open.length ? "ok" : "");
+  }
+  const isolated = p.isolation === "probable" || p.isolation === "strict";
+  log(`Isolation AP : ${LAN_ISOLATION[p.isolation] || p.isolation || "inconnue"}`, isolated ? "warn" : "");
+  setResult("ok", `${hosts.length} hôte(s) · ${ports} port(s) ouvert(s)`
+    + ` · isolation ${p.isolation ?? "?"}`);
+  setState("ok", "Inventaire terminé");
+}
+
 function onAck(a) {
   if (!cur) return;
   const p = a.payload || {};
@@ -305,6 +337,14 @@ function onAck(a) {
   }
   if (p.state === "pending" && (a.rid == null || cur.rid == null || a.rid === cur.rid)) {
     stepAdvance(1, "run");
+  }
+  if (p.cmd === "lan" && cur.job === "lan") {
+    if (p.state === "pending") {               // ack de commande : connexion et audit lancés
+      log("Connexion STA puis inventaire du LAN lancés sur l'ESP");
+      return;
+    }
+    renderLan(p);
+    return;
   }
   if (p.cmd === "job" && p.job === cur.job) {
     if (cur.ended) return;                       // résultat déjà traité par l'ack de capture

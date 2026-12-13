@@ -3,7 +3,7 @@
 Usage (dans server/, nix-shell) : python tools/fake_device.py [hôte] [intervalle_s]
 Positions fictives autour d'un point de Lyon (aucune donnée réelle), réseaux inventés.
 Répond aux commandes scan / interval / config / status et aux travaux radio F15
-(evil, deauth, pmkid, handshake, pause, sta) comme le firmware.
+(evil, deauth, pmkid, handshake, pause, sta, lan) comme le firmware.
 """
 import hashlib
 import json
@@ -41,7 +41,7 @@ lat, lon = 45.7578, 4.8320          # point fictif
 sid, boots, t_boot, wake = 0, 1, time.time(), threading.Event()
 
 # F15 : travaux radio sérialisés par un seul ouvrier. Les délais restent courts pour les tests.
-SIM_S = {"evil": 2.0, "deauth": 1.2, "pmkid": 1.6, "handshake": 1.6, "sta": 1.2}
+SIM_S = {"evil": 2.0, "deauth": 1.2, "pmkid": 1.6, "handshake": 1.6, "sta": 1.2, "lan": 1.8}
 wifi_passes, ble_ms, passive_only = 2, 10000, False
 job_cond = threading.Condition()
 job_queue, job_current, job_cancel = [], None, None
@@ -82,6 +82,24 @@ def _handshake_result(job):
     line = (f"WPA*02*{mic}*{bh}*{sta.replace(':', '')}*{ssid.encode().hex()}*"
             f"{anonce}*{eapol}*00")
     return {"cmd": "handshake", "bssid": bssid, "ssid": ssid, "sta": sta, "hash": line}
+
+
+def _lan_result(job):
+    """Résumé d'inventaire LAN (mêmes champs que le firmware : hôtes, ports, isolation)."""
+    seed, pick = job["ssid"], random.Random(job["ssid"])
+    ports = [22, 53, 80, 443, 445, 3389, 8080, 8443]
+    subnet = f"192.168.{pick.randrange(0, 4)}"
+    gw = f"{subnet}.1"
+    hosts = [{"ip": gw, "mac": _fake_mac("gw:" + seed), "gw": True,
+              "ports": sorted(pick.sample(ports, pick.randrange(1, 4)))}]
+    for n in range(pick.randrange(0, 4)):
+        hosts.append({"ip": f"{subnet}.{pick.randrange(2, 250)}", "mac": _fake_mac(f"hôte:{seed}:{n}"),
+                      "gw": False, "ports": sorted(pick.sample(ports, pick.randrange(0, 3)))})
+    return {"cmd": "lan", "ok": True, "ssid": seed, "ip": f"{subnet}.{pick.randrange(20, 200)}",
+            "mask": "255.255.255.0", "prefix": 24, "gw": gw, "dns": [gw, "9.9.9.9"],
+            "gw_seen": True, "isolation": "probable" if len(hosts) == 1 else "non",
+            "scanned": 253, "found": len(hosts),
+            "open": sum(len(h["ports"]) for h in hosts), "hosts": hosts}
 
 
 def _emit(job, payload):
@@ -125,6 +143,8 @@ def _run_job(job):
         _emit(job, _pmkid_result(job))
     elif name == "handshake":
         _emit(job, _handshake_result(job))
+    elif name == "lan":
+        _emit(job, _lan_result(job))
 
 
 def _radio_worker():
@@ -216,6 +236,15 @@ def _job_request(cmd, req):
         if password is not None and (not isinstance(password, str) or len(password) > 63):
             return None
         return {"name": "sta", "ssid": ssid, "pass": password or ""}
+    if cmd == "lan":
+        ssid, password, dur = req.get("ssid"), req.get("pass"), req.get("dur")
+        if not isinstance(ssid, str) or not 1 <= len(ssid.encode("utf-8", "replace")) <= 32:
+            return None
+        if password is not None and (not isinstance(password, str) or len(password) > 63):
+            return None
+        if dur is not None and not _int_in(dur, 10, 120):
+            return None
+        return {"name": "lan", "ssid": ssid, "pass": password or "", "dur": dur or 60}
     return None
 
 

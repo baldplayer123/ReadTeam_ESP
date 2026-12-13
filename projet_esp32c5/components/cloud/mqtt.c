@@ -129,6 +129,18 @@ esp_err_t cloud_publish_capture(const char *ssid, const char *user, const char *
     return mid < 0 ? ESP_FAIL : ESP_OK;
 }
 
+esp_err_t cloud_publish_ack_json(const char *body)
+{
+    if (g_mqtt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (body == NULL || body[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ack"), body, (int)strlen(body), 1, 0);
+    return mid < 0 ? ESP_FAIL : ESP_OK;
+}
+
 esp_err_t cloud_publish_pmkid(const uint8_t bssid[6], const char *ssid, const char *hc22000,
                               bool found)
 {

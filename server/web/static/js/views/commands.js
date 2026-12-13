@@ -1,6 +1,7 @@
 // Vue Commandes : poste de pilotage (scan, radio) + opérations radio + journal des ACKs.
 // N'utilise que les commandes existantes : scan, status, config, interval, pause, resume,
-// evil (portail captif), deauth, pmkid, handshake, sta, purge. Le suivi passe par la console de travail.
+// evil (portail captif), deauth, pmkid, handshake, sta, lan (inventaire du LAN local), purge.
+// Le suivi passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
 import { esc, clock, num, debounce, setBusy, armButton, disarmButton, wpa2CaptureSupport } from "../ui/dom.js";
@@ -16,7 +17,7 @@ const PRESETS = {
 const CMD_LABEL = {
   scan: "Scan", status: "État", config: "Réglages", interval: "Intervalle",
   pause: "Pause radio", resume: "Reprise radio", evil: "Evil Twin", deauth: "Deauth",
-  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
+  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA", lan: "Inventaire LAN",
 };
 
 const DOT = { wait: "", run: "warn", ok: "ok", bad: "bad", timeout: "bad" };
@@ -69,6 +70,14 @@ function ackSummary(p) {
         : `Handshake sans résultat (${p.ssid || p.bssid || "cible"})`;
     case "sta":
       return `connexion « ${p.ssid ?? "?"} »${p.ip ? ` · IP ${p.ip}` : ""}`;
+    case "lan": {
+      const hosts = Array.isArray(p.hosts) ? p.hosts.length : (p.found ?? 0);
+      const open = Array.isArray(p.hosts)
+        ? p.hosts.reduce((n, h) => n + (Array.isArray(h.ports) ? h.ports.length : 0), 0)
+        : (p.open ?? 0);
+      return `LAN ${p.ip ?? "?"} · ${hosts} hôte(s) · ${open} port(s)`
+        + `${p.isolation ? ` · isolation ${p.isolation}` : ""}`;
+    }
     default:
       return `${CMD_LABEL[p.cmd] || p.cmd}${p.state === "pending" ? " · lancé" : ""}`
         + `${p.err && p.err !== "ESP_OK" ? ` — ${p.err}` : ""}`;
@@ -247,11 +256,22 @@ export function mount(root, ctx) {
                 <input id="cm-pass" type="password" placeholder="vide = ouvert" autocomplete="new-password">
                 <span class="cfg-h">63 caractères max</span>
               </div>
+              <div class="cfg-field">
+                <label class="cfg-k" for="cm-lan-dur">Durée de l'audit LAN</label>
+                <select id="cm-lan-dur" title="Durée de l'inventaire après le bail DHCP">
+                  <option value="30">30 s</option>
+                  <option value="60" selected>60 s</option>
+                  <option value="90">90 s</option>
+                  <option value="120">120 s</option>
+                </select>
+                <span class="cfg-h">découverte ARP + ports</span>
+              </div>
             </div>
             <div class="row">
               <button class="btn" data-cmd="sta">Rejoindre</button>
+              <button class="btn primary" id="cm-lan-run" title="Se connecter puis inventorier le LAN local (résumé JSON seulement)">Inventaire LAN</button>
             </div>
-            <p class="note">Suspend le scan le temps d'obtenir une IP, puis rend la main.</p>
+            <p class="note">Suspend le scan le temps d'obtenir une IP, puis rend la main. « Inventaire LAN » enchaîne sur la découverte des hôtes du réseau local (ARP plafonné à /24) et un sondage des ports usuels. Seuls l'IP, le masque, la passerelle, les DNS et un résumé JSON (hôtes, ports, isolation) remontent par la 4G : aucun trafic n'est relayé.</p>
           </div>
         </div>
       </div>
@@ -432,6 +452,7 @@ export function mount(root, ctx) {
       case "pmkid": return `PMKID ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "handshake": return `Handshake ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "sta": return `Connexion « ${extra.ssid ?? "?"} »`;
+      case "lan": return `Inventaire LAN « ${extra.ssid ?? "?"} »`;
       case "config": {
         const bits = [];
         if (extra.s != null) bits.push(extra.s === 0 ? "continu" : `${extra.s} s`);
@@ -760,6 +781,41 @@ export function mount(root, ctx) {
       restore();
     }
   }
+
+  // Inventaire LAN : connexion STA puis audit du réseau local, suivi en console immédiat.
+  async function runLan(btn, ssid, pass, dur) {
+    const restore = setBusy(btn, "Audit…");
+    const ctl = openJobConsole({
+      job: "lan",
+      title: `Inventaire LAN — ${ssid}`,
+      subtitle: "Découverte ARP + sondage TCP · résumé JSON seulement",
+      device: state.deviceId,
+      steps: ["Envoi au module", "Bail DHCP sur l'ESP", "Hôtes et ports", "Résultat"],
+      fields: [
+        ["SSID", ssid],
+        ["Sécurité", pass ? "clé fournie" : "réseau ouvert"],
+        ["Durée audit", `${dur} s`],
+        ["Module", state.deviceId],
+      ],
+      maxMs: (dur + 90) * 1000,
+    });
+    try {
+      const rid = await send("lan", { ssid, pass, dur });
+      ctl.bindRid(rid);
+      if (rid == null) ctl.finish("bad", "Échec");
+    } finally {
+      restore();
+    }
+  }
+
+  root.querySelector("#cm-lan-run").addEventListener("click", () => {
+    const btn = root.querySelector("#cm-lan-run");
+    const ssid = root.querySelector("#cm-ssid").value.trim();
+    const pass = root.querySelector("#cm-pass").value;
+    const dur = Number(root.querySelector("#cm-lan-dur").value);
+    if (!ssid) return toast({ title: "SSID manquant", kind: "warn" });
+    return runLan(btn, ssid, pass, dur);
+  });
 
   // Captures WPA2 : deux boutons indépendants, chacun avec son format de hash.
   const CAP_BUTTONS = [

@@ -949,6 +949,22 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         }
         return e;
     }
+    if (strcmp(cmd, "lan") == 0) {
+        // F15 : connexion STA puis inventaire du LAN autorisé (résumé JSON seulement).
+        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
+        const cJSON *pass = cJSON_GetObjectItemCaseSensitive(req, "pass");
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
+        if (!cJSON_IsString(ssid) || ssid->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        const char *p = (cJSON_IsString(pass) && pass->valuestring != NULL) ? pass->valuestring : NULL;
+        uint32_t dur = (cJSON_IsNumber(d) && d->valuedouble > 0) ? (uint32_t)d->valuedouble : 0;
+        esp_err_t e = job_submit_lan(ssid->valuestring, p, dur);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
     return ESP_ERR_NOT_FOUND;
 }
 

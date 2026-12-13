@@ -8,7 +8,7 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
 | `wigle` | fichier WiGLE CSV 1.6 complet | observations, réseaux agrégés, carte |
 | `sessions` | résumé JSON de session | onglet Sessions |
 | `ack` | réponse JSON à une commande | onglet Commandes, état du module |
-| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"config"\|"status"\|"evil"\|"deauth"\|"pmkid"\|"handshake"\|"pause"\|"resume"\|"sta","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin et deauth lab, captures PMKID et Handshake séparées, pause/reprise, connexion STA) |
+| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"config"\|"status"\|"evil"\|"deauth"\|"pmkid"\|"handshake"\|"pause"\|"resume"\|"sta"\|"lan","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin et deauth lab, captures PMKID et Handshake séparées, pause/reprise, connexion STA, inventaire LAN) |
 
 ### Captures WPA2 : `pmkid` et `handshake`
 
@@ -32,6 +32,22 @@ radio au scan à la fin, avec ou sans succès.
 
 À ne pas confondre avec l'ack `{"cmd":"capture","ssid":…,"user":…,"pass":…}` publié par la page
 factice du portail Evil Twin (`evil`) : ce sont des identifiants soumis, pas un hash WPA.
+
+### Inventaire LAN : `lan`
+
+Connexion au réseau autorisé puis état des lieux du LAN (vérification de segmentation / AP isolation) :
+
+| Commande | Paramètres | Travail firmware | Ack de résultat |
+| --- | --- | --- | --- |
+| `lan` | `ssid` 1–32 octets, `pass` ≤ 63 (« » = ouvert), `dur` 10–120 s (défaut 60) | association et bail DHCP sur `WIFI_STA_DEF`, découverte ARP plafonnée à /24, puis sondage TCP (22, 53, 80, 443, 445, 3389, 8080, 8443) par lots de 8 sockets, 300 ms par port | `{"cmd":"lan","ok":true,"ip":"…","mask":"…","prefix":24,"gw":"…","dns":["…"],"gw_seen":true,"isolation":"non"\|"probable"\|"strict"\|"inconnu","scanned":253,"found":n,"open":n,"hosts":[{"ip":"…","mac":"…","gw":false,"ports":[80,443]}]}` |
+
+`PPP_DEF` reste la route par défaut pendant tout le travail : MQTT continue de passer par la 4G et
+seul le résumé JSON est publié (`cmd:"lan"`), jamais de trafic brut. Un échec d'association ou de
+bail ne produit aucun ack `cmd:"lan"` : seul l'ack de fin `{"cmd":"job","job":"lan","ok":false,"err":"…"}`
+remonte. `isolation` résume la découverte : `non` (d'autres hôtes que la passerelle répondent),
+`probable` (seule la passerelle répond, signature d'un AP isolation), `strict` (bail /31 ou /32 :
+aucun voisin possible) ou `inconnu` (aucune réponse). Les listes sont bornées (16 hôtes, ports
+ouverts uniquement) pour rester un résumé.
 
 - `mqtt/` : Mosquitto, mot de passe + ACL par compte, **deux listeners** : 1883 en clair (démonstration)
   et 8883 en TLS (voir « TLS » ci-dessous).

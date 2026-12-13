@@ -177,7 +177,7 @@ def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
 
 
 ALLOWED_CMDS = ("scan", "interval", "config", "status", "evil", "deauth", "pmkid", "handshake",
-                "pause", "resume", "sta")
+                "pause", "resume", "sta", "lan")
 
 
 class Command(BaseModel):
@@ -272,6 +272,18 @@ def command(c: Command):
         payload["ssid"] = c.ssid
         if c.pass_:
             payload["pass"] = c.pass_
+    elif c.cmd == "lan":
+        # Inventaire LAN : mêmes paramètres que « sta », plus la durée de l'audit après le bail.
+        if not c.ssid or not (1 <= len(c.ssid) <= 32):
+            raise HTTPException(400, "SSID requis (1–32 caractères)")
+        if c.pass_ is not None and len(c.pass_) > 63:
+            raise HTTPException(400, "mot de passe trop long (63 max)")
+        if c.dur is not None and not (10 <= c.dur <= 120):
+            raise HTTPException(400, "durée d'audit hors bornes (10–120 s)")
+        payload["ssid"] = c.ssid
+        if c.pass_:
+            payload["pass"] = c.pass_
+        payload["dur"] = c.dur if c.dur else 60
     try:
         return {"rid": bridge.send_command(c.device, payload)}
     except RuntimeError as e:

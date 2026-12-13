@@ -183,6 +183,21 @@
 #define PMKID_FAKE_PASS      "pmkid-lab-only"   // mot de passe factice (jamais vérifié dans M1)
 #define PMKID_LEN            16         // PMKID : KDE constructeur OUI 00:0F:AC type 4
 
+// --- travail lan : inventaire du LAN local après connexion STA ---
+#define LAN_TIMEOUT_S          30        // attente du bail DHCP (association comprise)
+#define LAN_DUR_S              60        // durée de l'audit après le bail (défaut C2)
+#define LAN_DUR_MAX_S          120       // durée maximale demandée par le C2 (bornage)
+#define LAN_MARGIN_S           5         // marge de l'échéance radio (association, nettoyage)
+#define LAN_HOST_MAX           16        // hôtes retenus (passerelle incluse)
+#define LAN_ARP_SLOTS          16        // entrées lues dans la table ARP lwIP (10 par défaut)
+#define LAN_ARP_BATCH          8         // requêtes ARP par lot (table lwIP = 10 entrées)
+#define LAN_ARP_WAIT_MS        200       // attente des réponses ARP entre deux lots
+#define LAN_ARP_PASSES         2         // passes sur le sous-réseau (plafonné à /24)
+#define LAN_PREFIX_MIN         24        // plancher du sous-réseau balayé (254 adresses au plus)
+#define LAN_SOCK_BATCH         8         // sockets TCP simultanés au maximum
+#define LAN_SOCK_TIMEOUT_MS    300       // attente d'une réponse par port et par socket
+#define LAN_SOCK_POLL_MS       20        // pas de sondage de l'avancement des connexions
+
 // --- écoute EAPOL (pmkid, handshake) ---
 #define EAPOL_CHANNEL_RETRY     20      // tentatives de esp_wifi_set_channel() (scan en cours)
 #define EAPOL_CHANNEL_RETRY_MS  50      // écart entre deux tentatives

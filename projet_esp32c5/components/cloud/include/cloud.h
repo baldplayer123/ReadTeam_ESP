@@ -64,3 +64,7 @@ esp_err_t cloud_publish_pmkid(const uint8_t bssid[6], const char *ssid, const ch
 
 // --- Handshake WPA2 : publie la paire M1+M2 au format Hashcat 22000 sur ecole/<id>/ack ---
 esp_err_t cloud_publish_handshake(const char *bssid, const char *ssid, const char *sta, const char *hash);
+
+// --- Inventaire LAN (F15) : publie tel quel un objet JSON déjà formé sur ecole/<id>/ack ---
+// Réservé aux résumés compacts (aucun trafic brut) : le format reste à la charge de l'appelant.
+esp_err_t cloud_publish_ack_json(const char *body);
