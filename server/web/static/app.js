@@ -1,7 +1,7 @@
 // Bootstrap : thème, routes, raccourcis, flux temps réel.
-import { state, emit, setSummary, setStream, setDevice } from "./js/store.js";
+import { state, emit, on, setSummary, setStream, setDevice, device } from "./js/store.js";
 import { openStream, getSummary, sendCommand, exportUrl } from "./js/api.js";
-import { $, debounce, clock } from "./js/ui/dom.js";
+import { $, debounce, clock, num } from "./js/ui/dom.js";
 import { toast } from "./js/ui/toast.js";
 import { closeDrawer, drawerOpen } from "./js/ui/drawer.js";
 import { initPalette, openPalette, paletteOpen, closePalette } from "./js/ui/palette.js";
@@ -32,8 +32,19 @@ function toggleTheme() {
 applyTheme(localStorage.getItem("c2.theme") || "dark");
 $("#theme-btn").addEventListener("click", toggleTheme);
 
+/* ---------- Sidebar (menu mobile) ---------- */
+function setSidebar(open) {
+  $("#sidebar").classList.toggle("open", open);
+  $("#sidebar-backdrop").classList.toggle("open", open);
+  $("#nav-toggle").setAttribute("aria-expanded", String(open));
+}
+$("#nav-toggle").addEventListener("click", () => setSidebar(!$("#sidebar").classList.contains("open")));
+$("#sidebar-backdrop").addEventListener("click", () => setSidebar(false));
+window.matchMedia("(min-width: 901px)").addEventListener("change", (e) => { if (e.matches) setSidebar(false); });
+
 /* ---------- Routes ---------- */
 function navigate(route, opts = {}) {
+  setSidebar(false);
   if (!VIEWS[route]) route = "map";
   if (currentRoute === route) {
     if (opts.q !== undefined) current?.focusSearch?.();
@@ -86,6 +97,45 @@ const ctx = {
   refresh() { fetchSummary(); current?.refresh?.(); },
   selectDevice: setDevice,
 };
+
+/* ---------- Chrome live : module sélectionné + compteurs ---------- */
+const compact = (n) => {
+  const v = Number(n || 0);
+  if (!v) return "";
+  return v >= 10000
+    ? new Intl.NumberFormat("fr-FR", { notation: "compact", maximumFractionDigits: 1 }).format(v)
+    : num(v);
+};
+const rssiKind = (r) => (r == null ? "" : r >= -70 ? "rssi-g" : r >= -85 ? "rssi-m" : "rssi-b");
+
+function renderChrome() {
+  const d = device();
+  const st = d?.state || {};
+  const online = d?.status === "online";
+  const rssi = st.rssi;
+
+  $("#live-dot").className = "dot " + (d && online ? "ok" : d ? "bad" : "");
+  const rssiEl = $("#live-rssi");
+  rssiEl.textContent = rssi == null ? "— dBm" : `${rssi} dBm`;
+  rssiEl.className = "rssi " + rssiKind(rssi);
+  $("#live-module").title = d
+    ? `${d.id} · ${online ? "en ligne" : "hors ligne"}${rssi != null ? ` · RSSI ${rssi} dBm` : ""}`
+    : "Aucun module sélectionné";
+
+  $("#live-work").hidden = !st.radio;
+  if (st.radio) $("#live-work-txt").textContent = String(st.radio).replace(/_/g, " ");
+  $("#scan-btn").disabled = !state.deviceId;
+
+  const c = state.summary?.counts;
+  $("#nav-count-networks").textContent = compact((c?.wifi || 0) + (c?.ble || 0));
+  $("#nav-count-sessions").textContent = compact(c?.sessions);
+}
+
+$("#live-module").addEventListener("click", () => navigate("device"));
+$("#live-work").addEventListener("click", () => navigate("commands"));
+$("#scan-btn").addEventListener("click", () => ctx.scanNow());
+on("summary", renderChrome);
+on("device", renderChrome);
 
 /* ---------- Résumé (polling de repli + temps réel) ---------- */
 let polling = null;
@@ -164,6 +214,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (paletteOpen()) return closePalette();
     if (drawerOpen()) return closeDrawer();
+    if ($("#sidebar").classList.contains("open")) return setSidebar(false);
   }
   if (typing) return;
   if (e.key >= "1" && e.key <= "6") {
@@ -174,6 +225,10 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (currentRoute === "networks") current?.focusSearch?.();
     else navigate("networks", { q: "" });
+  }
+  if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    ctx.scanNow();
   }
 });
 
@@ -198,4 +253,5 @@ fetch("/static/company_ids.json")
   .catch(() => {});
 
 navigate(location.hash.replace(/^#\//, "") || "map");
+renderChrome();
 fetchSummary();

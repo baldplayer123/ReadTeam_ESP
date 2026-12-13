@@ -15,7 +15,7 @@ export function bars(host, items, { color = "var(--acc)", emptyText = "Aucune do
 
 let active = new Map();
 
-export function timeSeries(host, points, { color = "#4ea1ff", height = 200, label = "" } = {}) {
+export function timeSeries(host, points, { color = "#3b82f6", height = 200, label = "" } = {}) {
   kill(host);
   // Nettoyage des instances dont le support a été retiré du DOM (drawer fermé, vue démontée).
   for (const [h, a] of active) {
@@ -46,8 +46,9 @@ export function timeSeries(host, points, { color = "#4ea1ff", height = 200, labe
     width, height,
     padding: [12, 12, 4, 4],
     cursor: { drag: { x: true, y: false } },
+    legend: { show: false },
     scales: { x: { time: true } },
-    series: [{}, { stroke: color, width: 2, fill: /^#[0-9a-f]{6}$/i.test(color) ? color + "22" : "rgba(78,161,255,.12)" }],
+    series: [{}, { stroke: color, width: 2, fill: /^#[0-9a-f]{6}$/i.test(color) ? color + "22" : "rgba(59,130,246,.12)" }],
     axes: [
       { stroke: "var(--dim)", grid: { stroke: "var(--line-soft)" }, ticks: { stroke: "var(--line)" } },
       { stroke: "var(--dim)", grid: { stroke: "var(--line-soft)" }, ticks: { stroke: "var(--line)" }, size: 44 },

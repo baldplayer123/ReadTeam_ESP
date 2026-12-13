@@ -51,15 +51,15 @@ export function mount(root, ctx) {
   }
 
   function styleFor(n) {
-    if (n.type === "BLE") return { color: "#a78bfa", fillColor: "#a78bfa" };
+    if (n.type === "BLE") return { color: "#72a7a0", fillColor: "#72a7a0" };
     const a = (n.auth || "").toUpperCase();
-    if (a.includes("WPA3")) return { color: "#37b26b", fillColor: "#37b26b" };
-    if (a.includes("WPA2") || a.includes("WPA") || a.includes("EAP")) return { color: "#4ea1ff", fillColor: "#4ea1ff" };
-    if (a.includes("WEP")) return { color: "#ef5350", fillColor: "#ef5350" };
+    if (a.includes("WPA3")) return { color: "#4caa7d", fillColor: "#4caa7d" };
+    if (a.includes("WPA2") || a.includes("WPA") || a.includes("EAP")) return { color: "#3b82f6", fillColor: "#3b82f6" };
+    if (a.includes("WEP")) return { color: "#e05252", fillColor: "#e05252" };
     // [ESS] est présent sur toutes les chaînes WiGLE : jaune uniquement pour les réseaux réellement ouverts.
     const open = a === "[ESS]" || a.includes("OPEN") || a.includes("OWE");
-    if (open && !/WPA|WEP|EAP/.test(a)) return { color: "#d9a032", fillColor: "#d9a032" };
-    return { color: "#4ea1ff", fillColor: "#4ea1ff" };
+    if (open && !/WPA|WEP|EAP/.test(a)) return { color: "#d3a24f", fillColor: "#d3a24f" };
+    return { color: "#3b82f6", fillColor: "#3b82f6" };
   }
 
   async function load() {
