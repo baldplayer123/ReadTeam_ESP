@@ -24,6 +24,7 @@
 #include "session.h"
 #include "radio.h"
 #include "jobs.h"
+#include "wps.h"
 #include "cloud.h"
 #include "ota.h"
 #include "wigle.h"
@@ -394,6 +395,78 @@ static void selftest_f12(void)
     }
     free(s);
     free(buf);
+}
+#endif
+
+#if CONFIG_APP_SELFTEST
+// F15 : parseur d'IE WPS (commande wps), sur un IE réel anonymisé et des cas tronqués.
+static void selftest_f15(void)
+{
+    // IE 221 d'un AP de laboratoire (identité anonymisée) : OUI 00:50:F2 type 4, version 1.0,
+    // état configuré, Device Password ID PushButton, Config Methods écran+clavier+bouton
+    // (0x0188), AP Setup Locked à 0, fabricant « ACME », modèle « RT-9000 », nom « ACME-RT9000 ».
+    static const uint8_t wps_ie[] = {
+        0x00, 0x50, 0xF2, 0x04,
+        0x10, 0x4A, 0x00, 0x01, 0x10,
+        0x10, 0x44, 0x00, 0x01, 0x02,
+        0x10, 0x12, 0x00, 0x02, 0x00, 0x04,
+        0x10, 0x08, 0x00, 0x02, 0x01, 0x88,
+        0x10, 0x57, 0x00, 0x01, 0x00,
+        0x10, 0x21, 0x00, 0x04, 'A', 'C', 'M', 'E',
+        0x10, 0x23, 0x00, 0x07, 'R', 'T', '-', '9', '0', '0', '0',
+        0x10, 0x11, 0x00, 0x0B, 'A', 'C', 'M', 'E', '-', 'R', 'T', '9', '0', '0', '0',
+    };
+    // Même AP en cours d'appairage : Selected Registrar et AP Setup Locked à 1, PIN par défaut
+    // (Device Password ID 0x0000) et Config Methods bouton (0x0040).
+    static const uint8_t wps_ie_locked[] = {
+        0x00, 0x50, 0xF2, 0x04,
+        0x10, 0x4A, 0x00, 0x01, 0x10,
+        0x10, 0x41, 0x00, 0x01, 0x01,
+        0x10, 0x57, 0x00, 0x01, 0x01,
+        0x10, 0x12, 0x00, 0x02, 0x00, 0x00,
+        0x10, 0x08, 0x00, 0x02, 0x00, 0x40,
+    };
+    // IE 221 d'un autre constructeur (OUI 00:0F:AC) : jamais pris pour du WPS.
+    static const uint8_t other_ie[] = { 0x00, 0x0F, 0xAC, 0x04, 0x10, 0x4A, 0x00, 0x01, 0x10 };
+    // Fabricant contenant un 0x00 : remplacé, la chaîne C reste lisible.
+    static const uint8_t nul_ie[] = {
+        0x00, 0x50, 0xF2, 0x04, 0x10, 0x21, 0x00, 0x03, 'A', 0x00, 'C',
+    };
+
+    wps_info_t info;
+    const bool full = wps_parse_ie(wps_ie, sizeof wps_ie, &info) && info.present &&
+                      info.version == 0x10 && info.state == 0x02 && !info.selected_registrar &&
+                      !info.locked && info.dp_id == 0x0004 && info.config_methods == 0x0188 &&
+                      strcmp(info.manufacturer, "ACME") == 0 &&
+                      strcmp(info.model, "RT-9000") == 0 &&
+                      strcmp(info.device_name, "ACME-RT9000") == 0;
+    const bool locked = wps_parse_ie(wps_ie_locked, sizeof wps_ie_locked, &info) && info.present &&
+                        info.selected_registrar && info.locked && info.dp_id == 0x0000 &&
+                        info.config_methods == 0x0040;
+    const bool other = !wps_parse_ie(other_ie, sizeof other_ie, &info) && !info.present;
+    const bool aside = !wps_parse_ie(NULL, 0, &info) && !wps_parse_ie(wps_ie, sizeof wps_ie, NULL);
+    const bool ctrl = wps_parse_ie(nul_ie, sizeof nul_ie, &info) &&
+                      strcmp(info.manufacturer, "A?C") == 0;
+    // Troncatures : entrée trop courte, en-tête seul, milieu d'un attribut, longueur annoncée
+    // au-delà de la charge : jamais de lecture hors tampon, les attributs déjà lus sont gardés.
+    const bool trunc_short = !wps_parse_ie(wps_ie, 3, &info);
+    const bool trunc_hdr = wps_parse_ie(wps_ie, 4, &info) && info.present &&
+                           info.version == 0 && info.manufacturer[0] == '\0';
+    const bool trunc_attr = wps_parse_ie(wps_ie, 14, &info) && info.version == 0x10 &&
+                            info.state == 0x02 && info.dp_id == 0 && info.manufacturer[0] == '\0';
+    const bool trunc_mid = wps_parse_ie(wps_ie, 29, &info) && info.dp_id == 0x0004 &&
+                           info.config_methods == 0x0188 && info.manufacturer[0] == '\0';
+    const bool trunc_len = wps_parse_ie(wps_ie, 37, &info) && !info.locked &&
+                           info.manufacturer[0] == '\0' && info.device_name[0] == '\0';
+    if (full && locked && other && aside && ctrl && trunc_short && trunc_hdr && trunc_attr &&
+        trunc_mid && trunc_len) {
+        ESP_LOGI(TAG, "selftest F15 OK : IE WPS complet, verrouillé, OUI étranger, 0x00, troncatures");
+    } else {
+        ESP_LOGE(TAG, "selftest F15 ÉCHEC (complet %d, verrouillé %d, étranger %d, arguments %d, "
+                 "contrôle %d, tronqué court %d/en-tête %d/attribut %d/milieu %d/longueur %d)",
+                 full, locked, other, aside, ctrl, trunc_short, trunc_hdr, trunc_attr, trunc_mid,
+                 trunc_len);
+    }
 }
 #endif
 
@@ -912,6 +985,22 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         }
         return e;
     }
+    if (strcmp(cmd, "wps") == 0) {
+        // F15 : détection passive des paramètres WPS du canal ciblé (aucune émission).
+        const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
+        const cJSON *ch = cJSON_GetObjectItemCaseSensitive(req, "ch");
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
+        if (!cJSON_IsString(bssid) || bssid->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        uint32_t channel = (cJSON_IsNumber(ch) && ch->valuedouble > 0) ? (uint32_t)ch->valuedouble : 0;
+        uint32_t dur_s = (cJSON_IsNumber(d) && d->valuedouble > 0) ? (uint32_t)d->valuedouble : 0;
+        esp_err_t e = job_submit_wps(bssid->valuestring, channel, dur_s);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
     if (strcmp(cmd, "evil") == 0) {
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
         const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
@@ -988,6 +1077,7 @@ void app_main(void)
     selftest_f8();
     selftest_f9();
     selftest_f12();
+    selftest_f15();
 #if CONFIG_HEAP_TRACING_STANDALONE
     selftest_f2_leak();
 #endif

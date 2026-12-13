@@ -177,7 +177,7 @@ def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
 
 
 ALLOWED_CMDS = ("scan", "interval", "config", "status", "evil", "deauth", "pmkid", "handshake",
-                "pause", "resume", "sta", "lan")
+                "wps", "pause", "resume", "sta", "lan")
 
 
 class Command(BaseModel):
@@ -258,6 +258,17 @@ def command(c: Command):
         # Durées par défaut distinctes : PMKID = association factice + écoute du M1,
         # handshake = rafales de deauth puis paire M1+M2.
         payload["dur"] = c.dur if c.dur else {"pmkid": 15, "handshake": 20}[c.cmd]
+    elif c.cmd == "wps":
+        # Détection passive des paramètres WPS : écoute du canal ciblé, aucune émission.
+        if not c.bssid or not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", c.bssid):
+            raise HTTPException(400, "BSSID invalide (aa:bb:cc:dd:ee:ff)")
+        if c.ch is None or not (1 <= c.ch <= 196):
+            raise HTTPException(400, "canal requis (1–196)")
+        if c.dur is not None and not (1 <= c.dur <= 60):
+            raise HTTPException(400, "durée hors bornes (1–60 s)")
+        payload["bssid"] = c.bssid.lower()
+        payload["ch"] = c.ch
+        payload["dur"] = c.dur if c.dur else 20
     elif c.cmd == "evil":
         dur = c.dur if c.dur and 0 < c.dur <= 86400 else 600
         payload["dur"] = dur

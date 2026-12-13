@@ -1,6 +1,7 @@
 // Vue Commandes : poste de pilotage (scan, radio) + opérations radio + journal des ACKs.
 // N'utilise que les commandes existantes : scan, status, config, interval, pause, resume,
-// evil (portail captif), deauth, pmkid, handshake, sta, lan (inventaire du LAN local), purge.
+// evil (portail captif), deauth, pmkid, handshake, wps (détection passive des paramètres WPS),
+// sta, lan (inventaire du LAN local), purge.
 // Le suivi passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
@@ -17,7 +18,7 @@ const PRESETS = {
 const CMD_LABEL = {
   scan: "Scan", status: "État", config: "Réglages", interval: "Intervalle",
   pause: "Pause radio", resume: "Reprise radio", evil: "Evil Twin", deauth: "Deauth",
-  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA", lan: "Inventaire LAN",
+  pmkid: "PMKID", handshake: "Handshake", wps: "Scan WPS", sta: "Connexion STA", lan: "Inventaire LAN",
 };
 
 const DOT = { wait: "", run: "warn", ok: "ok", bad: "bad", timeout: "bad" };
@@ -68,6 +69,11 @@ function ackSummary(p) {
       return p.hash
         ? `Handshake capturé (${p.ssid || p.bssid || "cible"})`
         : `Handshake sans résultat (${p.ssid || p.bssid || "cible"})`;
+    case "wps": {
+      if (p.ok === false) return `scan WPS refusé (${p.err || "?"})`;
+      const aps = Array.isArray(p.aps) ? p.aps.length : (p.found ?? 0);
+      return `WPS ${p.bssid ?? "?"} · canal ${p.ch ?? "?"} · ${aps} AP`;
+    }
     case "sta":
       return `connexion « ${p.ssid ?? "?"} »${p.ip ? ` · IP ${p.ip}` : ""}`;
     case "lan": {
@@ -338,6 +344,49 @@ export function mount(root, ctx) {
           <p class="note">Deux travaux indépendants sur la même cible : « Capturer PMKID » écoute uniquement le PMKID (EAPOL M1, hash WPA*01*) et « Capturer Handshake » uniquement la paire M1+M2 (hash WPA*02*). Aucun enchaînement automatique : chaque console de travail affiche le format attendu et rend le hash copiable en un clic.</p>
         </div>
       </div>
+      <div class="card lab-span">
+        <div class="card-head">
+          <h2>Détection WPS</h2>
+          <span class="spacer"></span>
+          <span class="muted small mono">IE 221 · WPS 1.0</span>
+        </div>
+        <div class="card-body stack">
+          <div class="cfg-grid">
+            <div class="cfg-field wide">
+              <label class="cfg-k" for="cm-wps-pick">Réseau récent</label>
+              <select id="cm-wps-pick" title="Réseaux Wi-Fi vus récemment, SSID visible et canal connu"></select>
+              <span class="cfg-h">remplit le BSSID et le canal</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-wps-bssid">BSSID</label>
+              <input id="cm-wps-bssid" class="mono" placeholder="aa:bb:cc:dd:ee:ff">
+              <span class="cfg-h">AP visé, classé en tête</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-wps-ch">Canal</label>
+              <input id="cm-wps-ch" type="number" min="1" max="196" placeholder="1–196">
+              <span class="cfg-h">canal écouté</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-wps-dur">Durée d'écoute</label>
+              <select id="cm-wps-dur" title="Fenêtre d'écoute passive">
+                <option value="10">10 s</option>
+                <option value="20" selected>20 s</option>
+                <option value="30">30 s</option>
+                <option value="60">60 s</option>
+              </select>
+              <span class="cfg-h">aucune émission</span>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="cm-wps-run" title="Écouter les beacons du canal et relever les paramètres WPS (aucune émission)">Scanner WPS</button>
+            <span class="spacer"></span>
+            <span class="muted small">passif · sans association</span>
+          </div>
+          <div class="wps-result" id="cm-wps-result" hidden></div>
+          <p class="note">Écoute passive des beacons et réponses de sonde du canal : l'IE 221 (WPS 1.0) donne la version, l'état, le Selected Registrar, le Device Password ID, les Config Methods, le fabricant, le modèle, le nom d'appareil et le verrouillage AP Setup Locked. Le scan est suspendu, aucune trame n'est émise et aucune association n'est tentée.</p>
+        </div>
+      </div>
     </div>
 
     <div class="section-head">
@@ -451,6 +500,7 @@ export function mount(root, ctx) {
       case "deauth": return `Deauth ${extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "pmkid": return `PMKID ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "handshake": return `Handshake ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
+      case "wps": return `Scan WPS ${extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "sta": return `Connexion « ${extra.ssid ?? "?"} »`;
       case "lan": return `Inventaire LAN « ${extra.ssid ?? "?"} »`;
       case "config": {
@@ -515,6 +565,7 @@ export function mount(root, ctx) {
     }
 
     if (p.cmd === "config" && ok) fillCfg(p);              // valeurs réellement retenues
+    if (p.cmd === "wps" && p.state !== "pending") renderWpsPanel(p);   // relevé passif
     syncConsoleButtons();
     if (p.state !== "pending") {   // l'ack « pending » est un démarrage : le journal suffit
       toast({
@@ -615,6 +666,92 @@ export function mount(root, ctx) {
     .forEach((el) => el.addEventListener("change", () => { cfgTouched = true; syncPresets(); }));
   syncPresets();
 
+  /* ---------------------------- détection WPS ---------------------------- */
+  // Libellés du relevé WPS (WSC 1.0) : l'ESP publie les valeurs brutes de l'IE 221, la vue les
+  // rend lisibles. Tout texte dynamique passe par esc().
+  const WPS_STATE = { 0x01: "non configuré", 0x02: "configuré" };
+  const WPS_DP_ID = {
+    0x0000: "PIN par défaut", 0x0001: "PIN saisi", 0x0002: "PIN machine",
+    0x0003: "rekey", 0x0004: "bouton (PBC)", 0x0005: "PIN registrar",
+  };
+  const WPS_METHOD_BITS = [
+    [0x0001, "USB"], [0x0002, "Ethernet"], [0x0004, "étiquette"], [0x0008, "écran"],
+    [0x0010, "jeton NFC"], [0x0020, "jeton NFC intégré"], [0x0040, "interface NFC"],
+    [0x0080, "bouton"], [0x0100, "clavier"],
+  ];
+  // Bits composites de Config Methods (bouton/écran virtuel ou physique, P2P).
+  const WPS_METHOD_COMBOS = [
+    [0x1000, "P2P"], [0x0280, "bouton virtuel"], [0x0480, "bouton physique"],
+    [0x2008, "écran virtuel"], [0x4008, "écran physique"],
+  ];
+
+  function wpsMethods(mask) {
+    const m = Number(mask) || 0;
+    if (!m) return "—";
+    const out = [];
+    for (const [bit, label] of WPS_METHOD_BITS) if (m & bit) out.push(label);
+    for (const [bits, label] of WPS_METHOD_COMBOS) if ((m & bits) === bits) out.push(label);
+    return out.join(" · ") || `0x${m.toString(16).padStart(4, "0")}`;
+  }
+
+  // Version WPS : 0x10 -> « 1.0 ».
+  function wpsVersion(v) {
+    const n = Number(v) || 0;
+    return n ? `${Math.floor(n / 16)}.${n % 16}` : "—";
+  }
+
+  function wpsDpId(id) {
+    const n = Number(id) || 0;
+    return WPS_DP_ID[n] || `0x${n.toString(16).padStart(4, "0")}`;
+  }
+
+  // Relevé WPS : tableau borné, une ligne par AP, tout texte échappé.
+  function renderWpsPanel(p) {
+    const host = root.querySelector("#cm-wps-result");
+    if (!host) return;
+    host.hidden = false;
+    if (p.ok === false) {
+      host.innerHTML = `<p class="wps-empty bad">Scan WPS refusé : ${esc(p.err || "erreur inconnue")}</p>`;
+      return;
+    }
+    const aps = Array.isArray(p.aps) ? p.aps : [];
+    const head = `<div class="wps-result-head">
+      <span class="mono">${esc(p.bssid || "?")}</span>
+      <span>canal ${esc(String(p.ch ?? "?"))}</span>
+      <span>${esc(String(p.dur ?? "?"))} s</span>
+      <span>${aps.length} AP WPS</span>
+    </div>`;
+    if (!aps.length) {
+      host.innerHTML = `${head}<p class="wps-empty">Aucun AP n'annonce WPS sur ce canal pendant la fenêtre d'écoute.</p>`;
+      return;
+    }
+    const rows = aps.map((ap) => {
+      const state = ap.locked
+        ? "<span class=\"badge bad\">verrouillé</span>"
+        : `<span class="badge ok">${esc(WPS_STATE[ap.state] || `état ${ap.state ?? "?"}`)}</span>`;
+      const device = [ap.manufacturer, ap.model, ap.device_name]
+        .filter(Boolean).map(esc).join("<br>");
+      return `<tr>
+        <td class="mono">${esc(ap.bssid || "?")}</td>
+        <td class="wrap">${esc(ap.ssid || "(masqué)")}</td>
+        <td class="num">${esc(String(ap.ch ?? "?"))}</td>
+        <td class="num">${esc(ap.rssi != null ? `${ap.rssi} dBm` : "?")}</td>
+        <td>${state}${ap.selected_registrar ? " <span class=\"badge acc\">registrar</span>" : ""}</td>
+        <td class="mono">${esc(wpsVersion(ap.version))}</td>
+        <td>${esc(wpsMethods(ap.config_methods))}<span class="wps-sub">${esc(wpsDpId(ap.dp_id))}</span></td>
+        <td class="wrap">${device || "—"}</td>
+      </tr>`;
+    }).join("");
+    host.innerHTML = `${head}
+      <div class="table-wrap">
+        <table class="data wps-table">
+          <thead><tr><th>BSSID</th><th>SSID</th><th class="num">Canal</th><th class="num">RSSI</th>
+            <th>État</th><th>Version</th><th>Méthodes · DP ID</th><th>Appareil</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
   /* ---------------------------- sélecteurs ---------------------------- */
   const recentByMac = (mac) => {
     const m = String(mac || "").toLowerCase();
@@ -680,6 +817,10 @@ export function mount(root, ctx) {
               + (c.transition ? " · transition WPA2/WPA3"
                 : c.status === "unknown" ? " · compatibilité à confirmer" : "")]),
         "— réseaux Wi-Fi récents —");
+      fillSelect("cm-wps-pick",
+        recent.filter((n) => n.ssid && n.channel)
+          .map((n) => [n.mac, `${n.ssid} — ${n.mac} (canal ${n.channel})`]),
+        "— réseaux Wi-Fi récents —");
       syncCaptureTarget();
     } catch { /* serveur indisponible */ }
   }
@@ -704,6 +845,12 @@ export function mount(root, ctx) {
     root.querySelector("#cm-cap-ssid").value = n.ssid || "";
     if (n.channel) root.querySelector("#cm-cap-ch").value = n.channel;
     syncCaptureTarget();
+  });
+  root.querySelector("#cm-wps-pick").addEventListener("change", (e) => {
+    const n = recent.find((x) => x.mac === e.target.value);
+    if (!n) return;
+    root.querySelector("#cm-wps-bssid").value = n.mac;
+    if (n.channel) root.querySelector("#cm-wps-ch").value = n.channel;
   });
 
   for (const sel of ["#cm-cap-bssid", "#cm-cap-ssid", "#cm-cap-ch"]) {
@@ -755,6 +902,7 @@ export function mount(root, ctx) {
   const deauthBtn = root.querySelector("#cm-deauth-run");
   const pmkidBtn = root.querySelector("#cm-pmkid-run");
   const hsBtn = root.querySelector("#cm-hs-run");
+  const wpsBtn = root.querySelector("#cm-wps-run");
   const capCompatEl = root.querySelector("#cm-cap-compat");
 
   // Connexion STA : association longue, donc suivi en console immédiat.
@@ -873,6 +1021,12 @@ export function mount(root, ctx) {
       }
     }
     syncCaptureButtons();
+    if (wpsBtn && !wpsBtn.classList.contains("is-busy")) {
+      const wpsRun = st.exists && !st.ended && st.job === "wps";
+      wpsBtn.textContent = wpsRun ? "Ouvrir le suivi" : "Scanner WPS";
+      wpsBtn.title = wpsRun ? `${st.title} — en cours`
+        : "Écouter les beacons du canal et relever les paramètres WPS (aucune émission)";
+    }
     syncConsoleButtons();
   }
 
@@ -1041,6 +1195,76 @@ export function mount(root, ctx) {
 
   pmkidBtn.addEventListener("click", () => runCapture(pmkidBtn, "pmkid"));
   hsBtn.addEventListener("click", () => runCapture(hsBtn, "handshake"));
+
+  /* ---------------------- détection passive WPS ---------------------- */
+  // Écoute seule : aucune trame n'est émise, aucune association n'est tentée. Le relevé est
+  // publié avec cmd:"wps" et rendu dans le tableau de la carte et dans la console du travail.
+  async function runWps() {
+    const bssid = root.querySelector("#cm-wps-bssid").value.trim();
+    const ch = Number(root.querySelector("#cm-wps-ch").value);
+    const dur = Number(root.querySelector("#cm-wps-dur").value);
+    if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) {
+      return toast({ title: "BSSID invalide", kind: "warn" });
+    }
+    if (!ch || ch < 1 || ch > 196) {
+      return toast({ title: "Canal requis (1–196)", kind: "warn" });
+    }
+    const st = jobConsoleState();
+    if (st.exists && !st.ended && st.job === "wps") { reopenJobConsole(); return; }
+    if (!state.deviceId) {
+      return toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
+    }
+    const wpsHost = root.querySelector("#cm-wps-result");
+    if (wpsHost) { wpsHost.hidden = true; wpsHost.innerHTML = ""; }   // ancien relevé effacé
+    const restore = setBusy(wpsBtn, "Envoi…");
+    const ctl = openJobConsole({
+      job: "wps",
+      title: `Scan WPS — ${bssid}`,
+      subtitle: "Beacons et réponses de sonde · aucune émission",
+      device: state.deviceId,
+      steps: ["Envoi au module", "Écoute passive du canal", "Paramètres WPS", "Résultat"],
+      fields: [
+        ["BSSID", bssid], ["Canal", String(ch)], ["Durée", `${dur} s`],
+        ["Mode", "passif (aucune trame émise)"], ["Module", state.deviceId],
+      ],
+      maxMs: (dur + 45) * 1000,
+    });
+    ctl.onPayload((p, { log, setState, setResult, stepAdvance }) => {
+      if (p.cmd !== "wps" || p.state === "pending") return false;
+      if (p.ok === false) {
+        stepAdvance(1, "bad");
+        log(`Scan WPS refusé : ${p.err || "erreur inconnue"}`, "bad");
+        setResult("bad", `Scan WPS impossible (${p.err || "erreur"})`);
+        setState("bad", "Échec");
+        return true;
+      }
+      stepAdvance(1, "ok");
+      const aps = Array.isArray(p.aps) ? p.aps : [];
+      log(`Canal ${p.ch ?? "?"} · ${p.dur ?? "?"} s · ${aps.length} AP WPS`, aps.length ? "ok" : "warn");
+      for (const ap of aps) {
+        const lock = ap.locked ? "verrouillé" : (WPS_STATE[ap.state] || `état ${ap.state ?? "?"}`);
+        log(`${ap.bssid ?? "?"} · ${ap.ssid || "(masqué)"} · canal ${ap.ch ?? "?"} · ${ap.rssi ?? "?"} dBm`
+          + ` · WPS ${wpsVersion(ap.version)} ${lock} · DP ID ${wpsDpId(ap.dp_id)}`
+          + ` · ${wpsMethods(ap.config_methods)}`, ap.locked ? "warn" : "");
+      }
+      stepAdvance(2, aps.length ? "ok" : "bad");
+      setResult(aps.length ? "ok" : "bad", aps.length
+        ? `${aps.length} AP WPS relevé(s) sur le canal ${p.ch ?? "?"}`
+        : "Aucun AP WPS sur le canal pendant la fenêtre");
+      setState(aps.length ? "ok" : "bad", aps.length ? "Relevé terminé" : "Sans résultat");
+      return true;
+    });
+    try {
+      const rid = await send("wps", { bssid, ch, dur });
+      ctl.bindRid(rid);
+      if (rid == null) ctl.finish("bad", "Échec");
+    } finally {
+      restore();
+      syncLabButtons();
+    }
+  }
+
+  if (wpsBtn) wpsBtn.addEventListener("click", runWps);
 
   /* ------------------------------ purge ------------------------------ */
   function renderCounts() {

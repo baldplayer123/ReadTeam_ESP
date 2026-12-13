@@ -198,6 +198,15 @@
 #define LAN_SOCK_TIMEOUT_MS    300       // attente d'une réponse par port et par socket
 #define LAN_SOCK_POLL_MS       20        // pas de sondage de l'avancement des connexions
 
+// --- travail wps : détection passive des paramètres WPS (IE 221) ---
+#define WPS_DEFAULT_S          20        // fenêtre d'écoute par défaut (C2)
+#define WPS_MAX_S              60        // fenêtre d'écoute maximale (bornage C2)
+#define WPS_MARGIN_S           5         // marge de l'échéance radio (canal, promiscuous, publication)
+#define WPS_POLL_MS            100       // pas de sondage de la fenêtre d'écoute
+#define WPS_AP_MAX             16        // AP WPS retenus dans le relevé publié
+#define WPS_SSID_MAX           32        // SSID d'un AP (octets utiles)
+#define WPS_STR_MAX            32        // attribut texte WPS (fabricant, modèle, nom)
+
 // --- écoute EAPOL (pmkid, handshake) ---
 #define EAPOL_CHANNEL_RETRY     20      // tentatives de esp_wifi_set_channel() (scan en cours)
 #define EAPOL_CHANNEL_RETRY_MS  50      // écart entre deux tentatives

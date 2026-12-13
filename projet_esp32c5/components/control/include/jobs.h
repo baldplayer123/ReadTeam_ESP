@@ -27,6 +27,15 @@ esp_err_t job_submit_pmkid(const char *bssid, const char *ssid, uint32_t channel
 // `ssid` (1 à 32 octets) et `bssid` au format aa:bb:cc:dd:ee:ff ; `timeout_s` borné à HANDSHAKE_MAX_S.
 esp_err_t job_submit_handshake(const char *bssid, const char *ssid, uint32_t channel, uint32_t timeout_s);
 
+// WPS : détection passive des paramètres WPS des AP du canal ciblé (fenêtre d'écoute
+// promiscuous des beacons et réponses de sonde, extraction de l'IE 221 WPS 1.0). Aucune trame
+// émise, aucune association, aucune écriture NVS. Le relevé borné (BSSID, canal, RSSI, SSID,
+// version, état, Selected Registrar, Device Password ID, Config Methods, fabricant, modèle,
+// nom d'appareil, AP Setup Locked) est publié sur ecole/<id>/ack avec cmd:wps.
+// `bssid` au format aa:bb:cc:dd:ee:ff (AP visé, classé en tête du relevé) ; `channel` son canal ;
+// `dur_s` borné à WPS_MAX_S.
+esp_err_t job_submit_wps(const char *bssid, uint32_t channel, uint32_t dur_s);
+
 // Pause : tient la radio au repos jusqu'à la commande resume (radio_stop_current()).
 esp_err_t job_submit_pause(void);
 

@@ -1153,6 +1153,21 @@ label.cfg-k { cursor: pointer; }
 .btn:hover .cap-tag { color: var(--dim); border-color: color-mix(in srgb, var(--acc) 35%, var(--line)); }
 .btn.primary .cap-tag { color: rgba(255, 255, 255, .8); border-color: rgba(255, 255, 255, .35); }
 
+/* Détection WPS : relevé passif des paramètres (IE 221) */
+.wps-result { display: flex; flex-direction: column; gap: 8px; }
+.wps-result[hidden] { display: none; }
+.wps-result-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+  font-size: 11.5px; color: var(--dim);
+}
+.wps-result-head .mono { color: var(--fg-strong); }
+.wps-empty { margin: 0; font-size: 12px; color: var(--dim); }
+.wps-empty.bad { color: var(--bad); }
+.wps-table { font-size: 11.5px; }
+.wps-table td { vertical-align: top; }
+.wps-table .wps-sub { display: block; font-size: 10.5px; color: var(--dim-2); }
+.wps-table td .badge { margin-right: 2px; }
+
 /* Journal des ACKs : statut, horodatage, durée, résumé, console */
 .ack-head, .ack-row {
   display: grid;

@@ -24,6 +24,7 @@
 #include "jobs.h"
 #include "portal.h"
 #include "eapol.h"
+#include "wps.h"
 #include "cloud.h"
 #include "app_config.h"
 
@@ -285,6 +286,115 @@ static esp_err_t job_handshake(void *arg)
         ESP_LOGW(TAG, "handshake : publication du hash impossible (%s)", esp_err_to_name(pub));
     }
     return e;
+}
+
+/* -------------------------------- WPS ---------------------------------- */
+
+// F15 : détection passive des paramètres WPS. Le travail écoute les beacons et réponses de sonde
+// du canal ciblé et relève l'IE 221 (WPS 1.0) de chaque AP qui l'annonce : aucune émission,
+// aucune association et aucune écriture NVS. Le relevé est publié sur ack avec cmd:"wps".
+
+struct wps_arg {
+    uint8_t bssid[6];                 // AP visé (classé en tête du relevé)
+    uint8_t channel;
+    uint32_t dur_s;
+};
+
+_Static_assert(sizeof(struct wps_arg) <= RADIO_JOB_ARG_MAX, "paramètres wps trop grands pour la file");
+
+// L'arbitre sérialise les travaux : un seul relevé WPS vit à la fois, mais sa taille dépasse la
+// pile de radio_task (-Wstack-usage=1536). Le callback promiscuous y écrit pendant la fenêtre.
+static wps_result_t s_wps_res;
+
+// Relevé borné publié sur ecole/<id>/ack : un objet par AP, aucune trame brute.
+static void wps_publish(const struct wps_arg *a, const wps_result_t *res, esp_err_t err)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        ESP_LOGE(TAG, "wps : relevé JSON impossible à allouer");
+        return;
+    }
+    char target[18];
+    mac_str(target, a->bssid);
+    cJSON_AddStringToObject(o, "cmd", "wps");
+    cJSON_AddBoolToObject(o, "ok", err == ESP_OK);
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(o, "err", esp_err_to_name(err));
+    }
+    cJSON_AddStringToObject(o, "bssid", target);
+    cJSON_AddNumberToObject(o, "ch", a->channel);
+    cJSON_AddNumberToObject(o, "dur", a->dur_s);
+    cJSON_AddNumberToObject(o, "found", (uint32_t)res->n);
+    cJSON *aps = cJSON_AddArrayToObject(o, "aps");
+    for (size_t i = 0; aps != NULL && i < res->n; i++) {
+        const wps_ap_t *ap = &res->ap[i];
+        cJSON *e = cJSON_CreateObject();
+        if (e == NULL) {
+            break;
+        }
+        char mac[18];
+        mac_str(mac, ap->bssid);
+        cJSON_AddStringToObject(e, "bssid", mac);
+        cJSON_AddNumberToObject(e, "ch", ap->channel);
+        cJSON_AddNumberToObject(e, "rssi", ap->rssi);
+        cJSON_AddStringToObject(e, "ssid", ap->ssid);
+        cJSON_AddNumberToObject(e, "version", ap->info.version);
+        cJSON_AddNumberToObject(e, "state", ap->info.state);
+        cJSON_AddBoolToObject(e, "selected_registrar", ap->info.selected_registrar);
+        cJSON_AddNumberToObject(e, "dp_id", ap->info.dp_id);
+        cJSON_AddNumberToObject(e, "config_methods", ap->info.config_methods);
+        cJSON_AddStringToObject(e, "manufacturer", ap->info.manufacturer);
+        cJSON_AddStringToObject(e, "model", ap->info.model);
+        cJSON_AddStringToObject(e, "device_name", ap->info.device_name);
+        cJSON_AddBoolToObject(e, "locked", ap->info.locked);
+        cJSON_AddItemToArray(aps, e);
+    }
+    char *const body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (body == NULL) {
+        ESP_LOGE(TAG, "wps : relevé JSON impossible à formater");
+        return;
+    }
+    const esp_err_t pub = cloud_publish_ack_json(body);
+    cJSON_free(body);
+    if (pub != ESP_OK) {
+        ESP_LOGW(TAG, "wps : publication du relevé impossible (%s)", esp_err_to_name(pub));
+    }
+}
+
+static esp_err_t job_wps(void *arg)
+{
+    const struct wps_arg *a = (const struct wps_arg *)arg;
+    esp_err_t err = wps_scan(a->channel, a->dur_s, &s_wps_res);
+    // AP visé en tête du relevé (même principe que la passerelle pour l'inventaire LAN).
+    for (size_t i = 1; i < s_wps_res.n; i++) {
+        if (memcmp(s_wps_res.ap[i].bssid, a->bssid, 6) == 0) {
+            const wps_ap_t tmp = s_wps_res.ap[i];
+            s_wps_res.ap[i] = s_wps_res.ap[0];
+            s_wps_res.ap[0] = tmp;
+            break;
+        }
+    }
+    wps_publish(a, &s_wps_res, err);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "wps : fenêtre d'écoute non ouverte (%s)", esp_err_to_name(err));
+        return err;
+    }
+    if (s_wps_res.n == 0) {
+        ESP_LOGW(TAG, "wps : aucun AP WPS sur le canal %u en %u s", (unsigned)a->channel,
+                 (unsigned)a->dur_s);
+    }
+    for (size_t i = 0; i < s_wps_res.n; i++) {
+        const wps_ap_t *ap = &s_wps_res.ap[i];
+        char mac[18];
+        mac_str(mac, ap->bssid);
+        ESP_LOGI(TAG, "wps : %s canal %u %d dBm « %s » · WPS 0x%02x état %u · %s%s",
+                 mac, (unsigned)ap->channel, (int)ap->rssi, ap->ssid,
+                 (unsigned)ap->info.version, (unsigned)ap->info.state,
+                 ap->info.device_name[0] != '\0' ? ap->info.device_name : "(sans nom)",
+                 ap->info.locked ? " · verrouillé" : "");
+    }
+    return ESP_OK;
 }
 
 /* -------------------------------- STA --------------------------------- */
@@ -983,6 +1093,36 @@ esp_err_t job_submit_handshake(const char *bssid, const char *ssid, uint32_t cha
         .arg = &arg,
         .arg_size = sizeof arg,
         .max_s = timeout_s + HANDSHAKE_MARGIN_S,
+    };
+    return radio_submit(&job);
+}
+
+esp_err_t job_submit_wps(const char *bssid, uint32_t channel, uint32_t dur_s)
+{
+    uint8_t mac[6];
+    if (!parse_mac(bssid, mac)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (channel < WIFI_CHANNEL_MIN || channel > WIFI_CHANNEL_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (dur_s == 0) {
+        dur_s = WPS_DEFAULT_S;
+    }
+    if (dur_s > WPS_MAX_S) {
+        dur_s = WPS_MAX_S;
+    }
+    struct wps_arg arg = { 0 };
+    memcpy(arg.bssid, mac, 6);
+    arg.channel = (uint8_t)channel;
+    arg.dur_s = dur_s;
+    const radio_job_t job = {
+        .name = "wps",
+        .needs = WIFI_MODE_STA,
+        .run = job_wps,
+        .arg = &arg,
+        .arg_size = sizeof arg,
+        .max_s = dur_s + WPS_MARGIN_S,   // marge pour le canal et le nettoyage promiscuous
     };
     return radio_submit(&job);
 }
