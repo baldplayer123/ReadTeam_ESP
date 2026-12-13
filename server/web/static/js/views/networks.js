@@ -4,8 +4,8 @@ import { on, state } from "../store.js";
 import { createTable } from "../ui/table.js";
 import { showNetwork } from "../networkDetail.js";
 import {
-  esc, ago, mfgrName, band, secClass, secKind, rssiClass, rssiMeter,
-  skeletonRow, debounce, num, copyToClipboard,
+  esc, ago, mfgrName, band, secKind, num, skeletonRow, debounce, copyToClipboard,
+  typeBadge, secBadge, rssiCell, countLabel,
 } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
@@ -45,6 +45,7 @@ export function mount(root, ctx) {
           ${QUICK.map((q, i) => `<button type="button" role="radio" data-quick="${q.key}" aria-checked="${i === 0}" class="${i === 0 ? "active" : ""}">${q.label}</button>`).join("")}
         </div>
         <span class="toolbar-count" id="nw-count" aria-live="polite">—</span>
+        <button type="button" class="btn ghost sm" id="nw-reset" title="Effacer la recherche et les filtres rapides" hidden>Réinitialiser</button>
         <span class="spacer"></span>
         <label class="sr-only" for="nw-sort">Tri</label>
         <select id="nw-sort" title="Tri">
@@ -64,6 +65,7 @@ export function mount(root, ctx) {
 
   const filters = { type: "", q: "", sort: "last", quick: "all" };
   const countEl = root.querySelector("#nw-count");
+  const resetEl = root.querySelector("#nw-reset");
   const tableHost = root.querySelector("#nw-table");
   tableHost.innerHTML = `<div class="table-wrap"><table class="data"><tbody>${skeletonRow(9, 8)}</tbody></table></div>`;
 
@@ -84,11 +86,10 @@ export function mount(root, ctx) {
       customSort = match ? null : { key, dir };
       if (match) filters.sort = match[0];
     },
-    emptyText: "Aucun réseau pour ces filtres.",
+    emptyText: "Aucun réseau ne correspond à ces filtres.",
     columns: [
       {
-        key: "type", label: "Type", render: (r) =>
-          `<span class="badge tag-type ${r.type}">${r.type === "WIFI" ? "Wi-Fi" : "BLE"}</span>`,
+        key: "type", label: "Type", render: (r) => typeBadge(r.type),
       },
       {
         key: "mac", label: "Adresse", sortValue: (r) => r.mac,
@@ -107,9 +108,7 @@ export function mount(root, ctx) {
       },
       {
         key: "auth", label: "Sécurité",
-        render: (r) => r.type === "WIFI"
-          ? `<span class="badge ${secClass(r.auth)}">${esc(r.auth || "?")}</span>`
-          : '<span class="muted">—</span>',
+        render: (r) => (r.type === "WIFI" ? secBadge(r.auth) : '<span class="muted">—</span>'),
       },
       {
         key: "band", label: "Bande", align: "right",
@@ -122,19 +121,21 @@ export function mount(root, ctx) {
       },
       {
         key: "best_rssi", label: "RSSI", align: "right",
-        render: (r) => `<span class="rssi-cell ${rssiClass(r.best_rssi)}">
-          ${rssiMeter(r.best_rssi)}<span>${esc(r.best_rssi ?? "—")}</span><span class="unit">dBm</span>
-        </span>`,
+        render: (r) => rssiCell(r.best_rssi),
       },
       { key: "seen", label: "Vues", align: "right", render: (r) => num(r.seen) },
-      { key: "updated_at", label: "Dernière", align: "right", render: (r) => esc(ago(r.updated_at)) },
+      { key: "updated_at", label: "Dernière vue", align: "right", render: (r) => esc(ago(r.updated_at)) },
     ],
   });
 
   function renderCount(shown, total) {
-    const word = shown === 1 ? "réseau" : "réseaux";
-    countEl.innerHTML = `<b>${num(shown)}</b> ${word}`
+    countEl.innerHTML = countLabel(shown, "réseau", "réseaux")
       + (shown !== total ? `<span class="muted"> sur ${num(total)}</span>` : "");
+  }
+
+  // Le bouton de réinitialisation n'apparaît que si un filtre est actif.
+  function syncReset() {
+    resetEl.hidden = !filters.q && filters.quick === "all";
   }
 
   function apply() {
@@ -175,8 +176,23 @@ export function mount(root, ctx) {
       x.classList.toggle("active", on2);
       x.setAttribute("aria-checked", String(on2));
     });
+    syncReset();
     load();
   }));
+
+  resetEl.addEventListener("click", () => {
+    filters.quick = "all";
+    filters.q = "";
+    qInput.value = "";
+    syncClear();
+    root.querySelectorAll("#nw-quick button").forEach((x) => {
+      const on2 = x.dataset.quick === "all";
+      x.classList.toggle("active", on2);
+      x.setAttribute("aria-checked", String(on2));
+    });
+    syncReset();
+    load();
+  });
 
   const reload = debounce(load, 250);
   root.querySelector("#nw-sort").addEventListener("change", (e) => {
@@ -191,6 +207,7 @@ export function mount(root, ctx) {
   qInput.addEventListener("input", (e) => {
     filters.q = e.target.value.trim();
     syncClear();
+    syncReset();
     reload();
   });
   qInput.addEventListener("keydown", (e) => {
@@ -199,12 +216,14 @@ export function mount(root, ctx) {
     qInput.value = "";
     filters.q = "";
     syncClear();
+    syncReset();
     load();
   });
   clearBtn.addEventListener("click", () => {
     qInput.value = "";
     filters.q = "";
     syncClear();
+    syncReset();
     qInput.focus();
     load();
   });
@@ -221,6 +240,8 @@ export function mount(root, ctx) {
   const offSum = on("summary", reload);
   const offDev = on("device", load);
 
+  syncClear();
+  syncReset();
   load();
   return {
     destroy() { offNet(); offSess(); offSum(); offDev(); },

@@ -31,7 +31,7 @@
     </div>
 
     <nav class="nav" aria-label="Navigation principale">
-      <button class="nav-item active" data-route="map">
+      <button class="nav-item active" data-route="map" aria-current="page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 4 6v14l5-2 6 2 5-2V4l-5 2-6-2Z"/><path d="M9 4v14M15 6v14"/></svg>
         Carte<span class="kbd">1</span>
       </button>
@@ -59,7 +59,7 @@
 
     <div class="sidebar-foot">
       <div class="row"><span class="dot" id="broker-dot"></span><span id="broker-txt">broker…</span></div>
-      <div class="row" style="margin-top:6px"><span id="updated" class="muted">—</span></div>
+      <div class="row"><span id="updated" class="muted">—</span></div>
     </div>
   </aside>
 
@@ -72,7 +72,7 @@
       <button class="btn ghost icon nav-toggle" id="nav-toggle" aria-label="Ouvrir la navigation" aria-expanded="false" aria-controls="sidebar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
-      <div class="page-title" id="page-title">Carte</div>
+      <h1 class="page-title" id="page-title">Carte</h1>
       <div class="spacer"></div>
 
       <div class="live" id="live" aria-label="État du module sélectionné">
@@ -99,7 +99,7 @@
         <span class="kbd">Ctrl K</span>
       </button>
 
-      <button class="btn ghost icon" id="theme-btn" title="Thème clair / sombre" aria-label="Changer de thème">
+      <button class="btn ghost icon" id="theme-btn" title="Thème clair / sombre" aria-label="Changer de thème" aria-pressed="false">
         <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
       </button>
     </header>

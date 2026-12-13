@@ -25,6 +25,12 @@ const content = $("#content");
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   localStorage.setItem("c2.theme", t);
+  const btn = $("#theme-btn");
+  if (btn) {
+    // Bouton à deux états : « pressé » = thème sombre actif.
+    btn.setAttribute("aria-pressed", String(t === "dark"));
+    btn.title = t === "dark" ? "Passer au thème clair" : "Passer au thème sombre";
+  }
   emit("theme", t);
 }
 function toggleTheme() {
@@ -54,7 +60,12 @@ function navigate(route, opts = {}) {
   current?.destroy?.();
   content.innerHTML = "";
   currentRoute = route;
-  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.route === route));
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    const on = b.dataset.route === route;
+    b.classList.toggle("active", on);
+    if (on) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   $("#page-title").textContent = TITLES[route];
   if (location.hash !== `#/${route}`) history.replaceState(null, "", `#/${route}`);
   current = VIEWS[route].mount(content, ctx);

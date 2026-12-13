@@ -1,7 +1,7 @@
 // Vue Module : fiches des modules, jauges d'état et métadonnées alignées.
 import { on, state, setDevice } from "../store.js";
 import { sendCommand } from "../api.js";
-import { esc, ago, num, kb, emptyState } from "../ui/dom.js";
+import { esc, ago, num, kb, emptyState, kpiTile, badge, dot } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
 // Signal 4G : -100 dBm (0 %) → -30 dBm (100 %).
@@ -47,27 +47,24 @@ export function mount(root, ctx) {
     const devices = s?.devices || [];
     const online = devices.filter((d) => d.status === "online").length;
 
-    root.querySelector("#dv-kpi").innerHTML = `
-      <div class="kpi-tile">
-        <div class="label">Modules</div>
-        <div class="value">${num(devices.length)}</div>
-        <div class="sub">${num(online)} en ligne · ${num(devices.length - online)} hors ligne</div>
-      </div>
-      <div class="kpi-tile">
-        <div class="label">Broker MQTT</div>
-        <div class="value text">${s?.broker ? "Connecté" : "Hors ligne"}</div>
-        <div class="sub">${state.stream === "open" ? "flux temps réel actif" : "repli interrogation 6 s"}</div>
-      </div>
-      <div class="kpi-tile">
-        <div class="label">Sessions reçues</div>
-        <div class="value">${num(s?.counts?.sessions ?? 0)}</div>
-        <div class="sub">${num(s?.counts?.wifi ?? 0)} réseaux Wi-Fi · ${num(s?.counts?.ble ?? 0)} BLE</div>
-      </div>
-      <div class="kpi-tile">
-        <div class="label">Observations</div>
-        <div class="value">${num(s?.counts?.obs ?? 0)}</div>
-        <div class="sub">mesures cumulées en base</div>
-      </div>`;
+    root.querySelector("#dv-kpi").innerHTML = [
+      {
+        label: "Modules", value: num(devices.length),
+        sub: `${num(online)} en ligne · ${num(devices.length - online)} hors ligne`,
+      },
+      {
+        label: "Broker MQTT", value: s?.broker ? "Connecté" : "Hors ligne", text: true,
+        sub: state.stream === "open" ? "flux temps réel actif" : "repli interrogation 5 s",
+      },
+      {
+        label: "Sessions reçues", value: num(s?.counts?.sessions ?? 0),
+        sub: `${num(s?.counts?.wifi ?? 0)} réseaux Wi-Fi · ${num(s?.counts?.ble ?? 0)} BLE`,
+      },
+      {
+        label: "Observations", value: num(s?.counts?.obs ?? 0),
+        sub: "mesures cumulées en base",
+      },
+    ].map(kpiTile).join("");
 
     root.querySelector("#dv-note").textContent = devices.length
       ? `${num(devices.length)} module(s) connu(s) · état rafraîchi en continu`
@@ -97,10 +94,10 @@ export function mount(root, ctx) {
 
       return `<div class="card mod-card${isSel ? " selected" : ""}" data-id="${esc(d.id)}">
         <div class="card-head">
-          <span class="dot ${onlineNow ? "ok" : "bad"}"></span>
+          ${dot(onlineNow ? "ok" : "bad")}
           <h2>${esc(d.id)}</h2>
-          <span class="badge ${onlineNow ? "ok" : "bad"}">${esc(d.status || "?")}</span>
-          ${radio ? `<span class="badge acc">radio ${esc(radio)}</span>` : ""}
+          ${badge(d.status || "?", onlineNow ? "ok" : "bad")}
+          ${radio ? badge(`radio ${radio}`, "acc") : ""}
           <span class="spacer"></span>
           <span class="muted small">vu ${esc(ago(d.last_msg_at))}</span>
           <button class="btn sm" data-select="${esc(d.id)}" ${isSel ? "disabled" : ""}>${isSel ? "Sélectionné" : "Sélectionner"}</button>

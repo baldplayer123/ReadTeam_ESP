@@ -2,7 +2,7 @@
 import { getStats } from "../api.js";
 import { on, state } from "../store.js";
 import { bars, timeSeries, kill } from "../ui/charts.js";
-import { esc, num, mfgrName, debounce } from "../ui/dom.js";
+import { esc, num, mfgrName, debounce, kpiTile } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
 // Couleur d'un token du thème (relu à chaque rendu : bascule clair/sombre).
@@ -70,27 +70,18 @@ export function mount(root, ctx) {
       const totalSessions = timeline.reduce((a, d) => a + d.sessions, 0);
       const perDay = timeline.length ? Math.round(totalSessions / timeline.length) : 0;
 
-      root.querySelector("#st-kpi").innerHTML = `
-        <div class="kpi-tile">
-          <div class="label">Wi-Fi 2,4 GHz</div>
-          <div class="value">${num(wifi24)}</div>
-          <div class="sub">${share(wifi24)}</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="label">Wi-Fi 5 GHz</div>
-          <div class="value">${num(wifi5)}</div>
-          <div class="sub">${share(wifi5)}</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="label">Appareils BLE</div>
-          <div class="value">${num(ble)}</div>
-          <div class="sub">${num(vendorRows.length)} fabricant(s) identifié(s)</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="label">Sessions (14 j)</div>
-          <div class="value">${num(totalSessions)}</div>
-          <div class="sub">${num(perDay)} par jour en moyenne</div>
-        </div>`;
+      root.querySelector("#st-kpi").innerHTML = [
+        { label: "Wi-Fi 2,4 GHz", value: num(wifi24), sub: share(wifi24) },
+        { label: "Wi-Fi 5 GHz", value: num(wifi5), sub: share(wifi5) },
+        {
+          label: "Appareils BLE", value: num(ble),
+          sub: `${num(vendorRows.length)} fabricant(s) identifié(s)`,
+        },
+        {
+          label: "Sessions (14 j)", value: num(totalSessions),
+          sub: `${num(perDay)} par jour en moyenne`,
+        },
+      ].map(kpiTile).join("");
 
       const wifiCh = channels
         .filter((c) => c.type === "WIFI")

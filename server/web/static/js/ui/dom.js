@@ -84,6 +84,26 @@ export const kb = (b) => b == null ? "—" : `${Math.round(b / 1024)} Ko`;
 export const dur = (ms) => ms == null ? "—" : `${(ms / 1000).toFixed(1)} s`;
 export const pct = (v) => `${Math.round(v * 100)} %`;
 
+/** Pluriel simple : pluriel(1, "réseau", "réseaux") → "réseau". */
+export const plural = (n, one, many = `${one}s`) => (Number(n) === 1 ? one : many);
+
+/** Compteur libellé : chiffre en gras + nom accordé (« 3 réseaux »). */
+export const countLabel = (n, one, many) =>
+  `<b>${num(n)}</b> ${esc(plural(n, one, many))}`;
+
+/**
+ * Tuile KPI homogène : libellé, valeur (nombre, unité ou texte) et précision.
+ * `sub` est du HTML fourni par l'appelant (valeurs déjà formatées).
+ */
+export function kpiTile({ label, value, unit = "", text = false, sub = "", kind = "" }) {
+  const shown = value == null ? "—" : String(value);
+  return `<div class="kpi-tile${kind ? ` ${kind}` : ""}">
+    <div class="label">${esc(label)}</div>
+    <div class="value${text ? " text" : ""}">${esc(shown)}${unit ? `<span class="unit">${esc(unit)}</span>` : ""}</div>
+    ${sub ? `<div class="sub">${sub}</div>` : ""}
+  </div>`;
+}
+
 export const rssiClass = (r) => (r >= -60 ? "rssi-g" : r >= -75 ? "rssi-m" : "rssi-b");
 export const rssiBars = (r) => (r >= -60 ? 4 : r >= -70 ? 3 : r >= -80 ? 2 : 1);
 
@@ -160,6 +180,33 @@ export function secClass(auth) {
   const open = a === "[ESS]" || a.includes("OPEN") || a.includes("OWE");
   if (open && !/WPA|WEP|EAP/.test(a)) return "warn";
   return "";
+}
+
+/** Badge de statut générique : badge("en ligne", "ok"). */
+export function badge(text, kind = "") {
+  return `<span class="badge${kind ? ` ${kind}` : ""}">${esc(text)}</span>`;
+}
+
+/** Badge du type d'observation (Wi-Fi / BLE). */
+export function typeBadge(type) {
+  const ble = type === "BLE";
+  return `<span class="badge tag-type ${ble ? "BLE" : "WIFI"}">${ble ? "BLE" : "Wi-Fi"}</span>`;
+}
+
+/** Badge de sécurité d'une chaîne d'authentification WiGLE. */
+export function secBadge(auth) {
+  return `<span class="badge ${secClass(auth)}">${esc(auth || "?")}</span>`;
+}
+
+/** Pastille d'état (`.dot`). */
+export const dot = (kind = "") => `<span class="dot${kind ? ` ${kind}` : ""}"></span>`;
+
+/** Cellule signal homogène : micro-barres + valeur + unité. */
+export function rssiCell(rssi) {
+  const kind = rssi == null ? "" : rssiClass(rssi);
+  return `<span class="rssi-cell ${kind}">
+    ${rssiMeter(rssi)}<span>${esc(rssi ?? "—")}</span><span class="unit">dBm</span>
+  </span>`;
 }
 
 /**

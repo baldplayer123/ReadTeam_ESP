@@ -4,6 +4,7 @@ import { on, state } from "../store.js";
 import { createTable } from "../ui/table.js";
 import {
   esc, utc, ago, dur, num, skeletonRow, debounce, emptyState, copyToClipboard,
+  kpiTile, countLabel, badge,
 } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 import { openDrawer } from "../ui/drawer.js";
@@ -110,7 +111,7 @@ export function mount(root, ctx) {
   }
 
   function renderCount(rows) {
-    countEl.innerHTML = `<b>${num(rows.length)}</b> session${rows.length > 1 ? "s" : ""}`
+    countEl.innerHTML = countLabel(rows.length, "session", "sessions")
       + (filters.device ? `<span class="muted"> · ${esc(filters.device)}</span>` : "");
   }
 
@@ -122,27 +123,24 @@ export function mount(root, ctx) {
     const obs = rows.reduce((a, r) => a + (r.rows || 0), 0);
     const withFix = rows.filter((r) => validFixes(r).length).length;
     const gpsPct = rows.length ? Math.round((withFix / rows.length) * 100) : 0;
-    root.querySelector("#ss-kpi").innerHTML = `
-      <div class="kpi-tile">
-        <div class="label">Sessions aujourd'hui</div>
-        <div class="value">${num(nToday)}</div>
-        <div class="sub">${num(rows.length)} sur la période chargée</div>
-      </div>
-      <div class="kpi-tile">
-        <div class="label">Durée moyenne</div>
-        <div class="value">${avg.toFixed(1)}<span class="sub" style="font-size:13px"> s</span></div>
-        <div class="sub">par session de scan</div>
-      </div>
-      <div class="kpi-tile">
-        <div class="label">Observations cumulées</div>
-        <div class="value">${num(obs)}</div>
-        <div class="sub">lignes WiGLE reçues</div>
-      </div>
-      <div class="kpi-tile">
-        <div class="label">Couverture GPS</div>
-        <div class="value">${gpsPct}<span class="sub" style="font-size:13px"> %</span></div>
-        <div class="sub">${num(withFix)} session${withFix > 1 ? "s" : ""} avec position</div>
-      </div>`;
+    root.querySelector("#ss-kpi").innerHTML = [
+      {
+        label: "Sessions aujourd'hui", value: num(nToday),
+        sub: `${num(rows.length)} sur la période chargée`,
+      },
+      {
+        label: "Durée moyenne", value: avg.toFixed(1).replace(".", ","), unit: "s",
+        sub: "par session de scan",
+      },
+      {
+        label: "Observations cumulées", value: num(obs),
+        sub: "lignes WiGLE reçues",
+      },
+      {
+        label: "Couverture GPS", value: gpsPct, unit: "%",
+        sub: `${num(withFix)} session${withFix > 1 ? "s" : ""} avec position`,
+      },
+    ].map(kpiTile).join("");
   }
 
   function renderEmpty() {
@@ -240,7 +238,7 @@ function showSession(r, ctx) {
     <div class="ss-session-head">
       <div class="ss-session-id"><span class="ss-k">Session</span><span class="mono">#${esc(r.id)}</span></div>
       <span class="badge mono">${esc(r.device)}</span>
-      ${valid.length ? `<span class="badge ok">${valid.length}/3 fixes</span>` : '<span class="badge warn">sans GPS</span>'}
+      ${valid.length ? badge(`${valid.length}/3 fixes`, "ok") : badge("sans GPS", "warn")}
     </div>
 
     <div class="grid kpi ss-detail-kpis">

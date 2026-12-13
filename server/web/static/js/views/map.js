@@ -3,8 +3,8 @@ import { getNetworks, getSessions } from "../api.js";
 import { on, state } from "../store.js";
 import { showNetwork } from "../networkDetail.js";
 import {
-  esc, ago, mfgrName, band, secClass, secKind, rssiClass, rssiMeter, num,
-  debounce, el, copyToClipboard,
+  esc, ago, mfgrName, band, secKind, num, debounce, el, copyToClipboard,
+  typeBadge, secBadge, rssiCell,
 } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 
@@ -115,20 +115,18 @@ export function mount(root, ctx) {
     const node = el(`<div class="nw-pop">
       <div class="pop-head">
         <span class="pop-ssid${n.ssid ? "" : " muted"}">${n.ssid ? esc(n.ssid) : "(sans nom)"}</span>
-        <span class="badge tag-type ${n.type}">${wifi ? "Wi-Fi" : "BLE"}</span>
+        ${typeBadge(n.type)}
       </div>
       <button type="button" class="pop-copy mono" title="Copier l'adresse">
         <span>${esc(n.mac)}</span>${COPY_ICON}
       </button>
       <div class="pop-badges">
         ${wifi
-          ? `<span class="badge ${secClass(n.auth)}">${esc(n.auth || "?")}</span>
+          ? `${secBadge(n.auth)}
              <span class="badge">${esc(band(n))}</span>
              <span class="badge">canal ${esc(n.channel ?? "—")}</span>`
           : `<span class="badge purple">BLE</span><span class="badge">${esc(mfgrName(n.mfgr, state.companies))}</span>`}
-        <span class="rssi-cell ${rssiClass(n.best_rssi)}">
-          ${rssiMeter(n.best_rssi)}<span>${esc(n.best_rssi ?? "—")}</span><span class="unit">dBm</span>
-        </span>
+        ${rssiCell(n.best_rssi)}
       </div>
       <div class="pop-foot">
         <span class="muted">${esc(ago(n.updated_at))}</span>
