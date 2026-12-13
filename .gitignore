@@ -3,6 +3,7 @@ build/
 build-*/
 
 # Composants gérés : retéléchargés depuis dependencies.lock (lui est versionné)
+managed_components
 managed_components/
 
 # sdkconfig générés (on versionne seulement sdkconfig.defaults / .debug / .release)
