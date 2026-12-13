@@ -192,7 +192,6 @@ class Command(BaseModel):
     bssid: str | None = None
     sta: str | None = None
     ch: int | None = None
-    nat: bool | None = None
     pass_: str | None = Field(default=None, alias="pass")
     model_config = ConfigDict(populate_by_name=True)
 

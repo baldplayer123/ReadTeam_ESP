@@ -1,6 +1,6 @@
 // Vue Commandes : poste de pilotage (scan, radio) + opérations radio + journal des ACKs.
 // N'utilise que les commandes existantes : scan, status, config, interval, pause, resume,
-// evil (+ NAT 4G), deauth, sta, purge. Le suivi des travaux passe par la console de travail.
+// evil (portail captif), deauth, pmkid, handshake, sta, purge. Le suivi passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
 import { esc, clock, num, debounce, setBusy, armButton, disarmButton } from "../ui/dom.js";
@@ -55,7 +55,7 @@ function ackSummary(p) {
       return `état — ${bits.join(" · ") || "sans détail"}`;
     }
     case "evil":
-      return `Evil Twin « ${p.ssid ?? "?"} »${p.nat ? " + tunnel NAT 4G" : ""}`
+      return `Portail « ${p.ssid ?? "?"} »`
         + `${p.ok === false ? " · refusé" : p.state === "pending" ? " · lancé" : ""}`;
     case "deauth":
       return `Deauth ${p.bssid ?? "?"} · canal ${p.ch ?? "?"}${p.sta ? ` · client ${p.sta}` : ""}`;
@@ -426,7 +426,7 @@ export function mount(root, ctx) {
 
   function pendingText(cmd, extra = {}) {
     switch (cmd) {
-      case "evil": return `Evil Twin « ${extra.ssid ?? "?"} »${extra.nat ? " + tunnel NAT 4G" : ""}`;
+      case "evil": return `Portail « ${extra.ssid ?? "?"} »`;
       case "deauth": return `Deauth ${extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "pmkid": return `PMKID ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;
       case "handshake": return `Handshake ${extra.ssid ?? extra.bssid ?? "?"} · canal ${extra.ch ?? "?"}`;

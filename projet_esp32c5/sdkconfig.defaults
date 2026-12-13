@@ -20,29 +20,17 @@ CONFIG_LWIP_ENABLE_LCP_ECHO=y
 CONFIG_LWIP_LCP_ECHOINTERVAL=20
 CONFIG_LWIP_LCP_MAXECHOFAILS=4
 
-# Débit NAPT SoftAP <-> PPP : le chemin d'entrée lwIP est le goulot. La profondeur de boîte aux
-# lettres (CONFIG_LWIP_TCPIP_RECVMBOX_SIZE) ne borne PAS les paquets entrants : ceux-ci passent
-# par un vivier de 8 messages (MEMP_NUM_TCPIP_MSG_INPKT, non configurable par Kconfig). Sous un
-# flot NAT, tcpip_input() échoue en ERR_MEM et lwIP jette les trames PPP entrantes — y compris les
-# réponses d'écho LCP (-> PPPERR_PEERDEAD, « esp_netif_lwip-ppp: Connection timeout », « PPP :
-# erreur 9 ») et le PINGRESP MQTT (-> « NO PING RESP ») — avec un ESP_LOGE par trame perdue sur le
-# chemin pppos_input_tcpip(). LWIP_TCPIP_CORE_LOCKING(+_INPUT) supprime ce vivier : l'entrée est
-# traitée dans le contexte de l'appelant sous le verrou du cœur lwIP, sans message à allouer et
-# donc sans rejet. La boîte aux lettres reste utile (appels d'API bloquants) et sa taille n'est
-# plafonnée à 64 que sans fenêtre glissante TCP.
-# Le débit du relais reste borné par l'UART du modem (115200 bauds, sans contrôle de flux) :
-# ~11 Ko/s. On fiabilise donc le chemin de contrôle (écho LCP, MQTT) au lieu de promettre du débit.
-CONFIG_LWIP_WND_SCALE=y
+# Fiabilisation du chemin d'entrée PPP/lwIP (UART 115200 bauds + CMUX sans RTS/CTS) :
+# LWIP_TCPIP_CORE_LOCKING(+_INPUT) évite la saturation du vivier interne de 8 messages
+# (MEMP_NUM_TCPIP_MSG_INPKT) qui faisait échouer pppos_input_tcpip() en ERR_MEM et
+# provoquait la perte des réponses LCP Echo (-> PPP erreur 9) ou des PINGRESP MQTT.
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=128
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
-CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
-# Connexions TCP : MAX_ACTIVE_TCP ne borne que les sockets du module (MQTT, httpd, DNS, SNTP),
-# les flux relayés par le NAPT étant traduits au niveau IP et comptés dans la table NAPT.
-# 32 laisse la marge nécessaire aux reconnexions sans peser sur la RAM interne (~200 o/PCB).
-CONFIG_LWIP_MAX_ACTIVE_TCP=32
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=48
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
+CONFIG_LWIP_MAX_ACTIVE_TCP=16
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 
