@@ -715,7 +715,6 @@ table.data tbody tr:focus-within .copy-btn { opacity: 1; }
 .labo-act .la-title { font-weight: 600; font-size: 11.5px; color: var(--fg-strong); }
 .labo-act:hover:not(:disabled) .la-title { color: var(--bad); }
 .labo-act .la-sub { font-size: 10px; color: var(--dim-2); }
-.labo-act.la-wide { grid-column: span 2; }
 .labo-act.is-busy { opacity: .72; cursor: progress; }
 .labo-act.is-armed,
 .labo-act.is-armed:hover {
@@ -1150,7 +1149,6 @@ label.cfg-k { cursor: pointer; }
   color: var(--dim-2); border: 1px solid var(--line); border-radius: 3px;
   padding: 0 4px;
 }
-.cap-sub { font-size: 10.5px; color: var(--dim-2); }
 .btn:hover .cap-tag { color: var(--dim); border-color: color-mix(in srgb, var(--acc) 35%, var(--line)); }
 .btn.primary .cap-tag { color: rgba(255, 255, 255, .8); border-color: rgba(255, 255, 255, .35); }
 

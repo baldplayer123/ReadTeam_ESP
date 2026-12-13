@@ -8,7 +8,7 @@ import { openDrawer, closeDrawer } from "./ui/drawer.js";
 import { timeSeries } from "./ui/charts.js";
 import { state, on } from "./store.js";
 import { toast } from "./ui/toast.js";
-import { openJobConsole, startCaptureJob } from "./ui/jobConsole.js";
+import { openJobConsole, reopenJobConsole, jobConsoleState } from "./ui/jobConsole.js";
 
 const COPY_ICON = '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="7" height="7" rx="1.5"/><path d="M9 3.5V3a1.5 1.5 0 0 0-1.5-1.5H3A1.5 1.5 0 0 0 1.5 3v4.5A1.5 1.5 0 0 0 3 9h.5"/></svg>';
 
@@ -49,7 +49,7 @@ export async function showNetwork(mac, type, ctx) {
     const hasChan = net.channel != null;
     const hasSsid = !!net.ssid;
     const deauthOn = isWifi && hasDev && hasChan;
-    const captureOn = isWifi && hasDev && hasChan && hasSsid;
+    const wpaOn = isWifi && hasDev && hasChan && hasSsid;
     const blockReason = !hasDev ? "aucun module sélectionné" : !hasChan ? "canal inconnu" : !hasSsid ? "SSID masqué" : "";
 
     const detailRows = [
@@ -97,12 +97,16 @@ export async function showNetwork(mac, type, ctx) {
             <span class="la-title">Deauth</span>
             <span class="la-sub">${esc(deauthOn ? `15 s · canal ${net.channel}` : blockReason)}</span>
           </button>
-          <button type="button" class="labo-act la-wide" id="capture-target" ${captureOn ? "" : "disabled"} title="${esc(captureOn ? "Capturer un hash WPA2 (PMKID WPA*01* puis Handshake WPA*02*)" : blockReason)}">
-            <span class="la-title">Capturer WPA2</span>
-            <span class="la-sub">${esc(captureOn ? "PMKID auto puis Handshake M1+M2" : blockReason)}</span>
+          <button type="button" class="labo-act" id="pmkid-target" ${wpaOn ? "" : "disabled"} title="${esc(wpaOn ? "Capturer un PMKID seul · 15 s · hash WPA*01*" : blockReason)}">
+            <span class="la-title">PMKID</span>
+            <span class="la-sub">${esc(wpaOn ? "15 s · WPA*01*" : blockReason)}</span>
+          </button>
+          <button type="button" class="labo-act" id="handshake-target" ${wpaOn ? "" : "disabled"} title="${esc(wpaOn ? "Capturer un handshake WPA2 M1+M2 seul · 20 s · hash WPA*02*" : blockReason)}">
+            <span class="la-title">Handshake</span>
+            <span class="la-sub">${esc(wpaOn ? "20 s · WPA*02*" : blockReason)}</span>
           </button>
         </div>
-        <p class="labo-note">Cible unique, durée courte. La console indique si le hash obtenu est un PMKID (WPA*01*) ou un handshake (WPA*02*).</p>
+        <p class="labo-note">Deux captures indépendantes sur cette cible : le PMKID (WPA*01*) ou le handshake M1+M2 (WPA*02*). Chaque console affiche son propre hash et le rend copiable en un clic.</p>
       </section>` : "";
 
     const html = `
@@ -156,7 +160,8 @@ export async function showNetwork(mac, type, ctx) {
       ctx.focusOnMap(net.lat, net.lon, net.mac);
     });
     const deauthBtn = document.getElementById("deauth-target");
-    const captureBtn = document.getElementById("capture-target");
+    const pmkidBtn = document.getElementById("pmkid-target");
+    const hsBtn = document.getElementById("handshake-target");
 
     // Deauth : premier clic = armé, second clic = exécution (pas de popup navigateur).
     deauthBtn?.addEventListener("click", () => {
@@ -195,18 +200,77 @@ export async function showNetwork(mac, type, ctx) {
       }
     }
 
-    // Capture WPA2 : action unique, PMKID (WPA*01*) puis handshake M1+M2 (WPA*02*).
-    captureBtn?.addEventListener("click", () => {
+    // Captures WPA2 : deux actions indépendantes, jamais enchaînées.
+    const startCapture = async (job, btn, dur) => {
       if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
       if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
-      if (!net.ssid) return toast({ title: "SSID masqué", sub: "La capture WPA2 exige le SSID en clair.", kind: "warn" });
-      startCaptureJob({
+      const pmkid = job === "pmkid";
+      if (!net.ssid) {
+        return toast({
+          title: "SSID masqué",
+          sub: `La capture ${pmkid ? "PMKID" : "Handshake"} exige le SSID en clair.`,
+          kind: "warn",
+        });
+      }
+      const st = jobConsoleState();
+      if (st.exists && !st.ended) {
+        if (st.job === job) {                            // travail identique en cours : on rouvre
+          reopenJobConsole();
+          closeDrawer();
+          return;
+        }
+        if (st.job === "pmkid" || st.job === "handshake") {   // l'autre capture garde sa console
+          toast({
+            title: `Suivi ${st.label} en cours`,
+            sub: "Attendez la fin ou arrêtez ce travail avant de lancer l'autre capture.",
+            kind: "warn",
+          });
+          reopenJobConsole();
+          closeDrawer();
+          return;
+        }
+      }
+      const restore = setBusy(btn, "Envoi…");
+      const ctl = openJobConsole({
+        job,
+        title: `${pmkid ? "PMKID" : "Handshake WPA2"} — ${net.ssid}`,
+        subtitle: pmkid ? "Hash WPA*01* · PMKID" : "Hash WPA*02* · paire M1+M2",
         device: state.deviceId,
-        bssid: net.mac, ssid: net.ssid, ch: net.channel,
-        pmkidDur: 15, hsDur: 20,
+        steps: [
+          "Envoi au module",
+          pmkid ? "Écoute PMKID · WPA*01*" : "Écoute handshake · WPA*02*",
+          "Résultat",
+        ],
+        fields: [
+          ["BSSID", net.mac], ["SSID", net.ssid], ["Canal", String(net.channel)],
+          ["Format", pmkid ? "WPA*01* (PMKID)" : "WPA*02* (M1+M2)"],
+          ["Durée", `${dur} s`], ["Module", state.deviceId],
+        ],
+        maxMs: (dur + 60) * 1000,
       });
       closeDrawer();
-    });
+      try {
+        const { rid } = await sendCommand(state.deviceId, job,
+          { bssid: net.mac, ssid: net.ssid, ch: net.channel, dur });
+        ctl.bindRid(rid);
+        toast({
+          title: pmkid ? "Capture PMKID lancée" : "Capture Handshake lancée",
+          sub: `${net.ssid} · canal ${net.channel} · ${dur} s`,
+          kind: "ok", ttl: 3000,
+        });
+      } catch (e) {
+        ctl.finish("bad", "Échec");
+        toast({
+          title: pmkid ? "Capture PMKID refusée" : "Capture Handshake refusée",
+          sub: e.message, kind: "bad",
+        });
+      } finally {
+        restore();
+      }
+    };
+
+    pmkidBtn?.addEventListener("click", () => startCapture("pmkid", pmkidBtn, 15));
+    hsBtn?.addEventListener("click", () => startCapture("handshake", hsBtn, 20));
   } catch (e) {
     if (seq !== openSeq) return;
     toast({ title: "Détail indisponible", sub: e.message, kind: "bad" });

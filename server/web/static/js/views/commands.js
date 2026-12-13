@@ -5,7 +5,7 @@ import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
 import { on, state } from "../store.js";
 import { esc, clock, num, debounce, setBusy, armButton, disarmButton } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
-import { openJobConsole, reopenJobConsole, jobConsoleState, startCaptureJob } from "../ui/jobConsole.js";
+import { openJobConsole, reopenJobConsole, jobConsoleState } from "../ui/jobConsole.js";
 
 const PRESETS = {
   fixed:   { interval: 300, wifi_passes: 2, ble_ms: 10000, passive_only: false },
@@ -16,7 +16,7 @@ const PRESETS = {
 const CMD_LABEL = {
   scan: "Scan", status: "État", config: "Réglages", interval: "Intervalle",
   pause: "Pause radio", resume: "Reprise radio", evil: "Evil Twin", deauth: "Deauth",
-  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA", capture: "Capture WPA2",
+  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
 };
 
 const DOT = { wait: "", run: "warn", ok: "ok", bad: "bad", timeout: "bad" };
@@ -37,7 +37,7 @@ function cfgText(c) {
 function ackSummary(p) {
   if (!p || !p.cmd) return "réponse sans commande";
   switch (p.cmd) {
-    case "capture":
+    case "capture":   // identifiants du portail Evil Twin (distinct des captures de hashs)
       return `${p.ssid || "réseau"} — identifiants ${p.user ?? "?"} / ${p.pass ?? "?"}`;
     case "job":
       return `Travail ${p.job || "?"} ${p.ok === false ? `en échec (${p.err || "?"})` : "terminé"}`;
@@ -156,7 +156,7 @@ export function mount(root, ctx) {
     <div class="section-head">
       <span class="section-title">Opérations radio</span>
       <span class="spacer"></span>
-      <span class="muted small">Evil Twin · Deauth · Capture WPA2 · Connexion STA</span>
+      <span class="muted small">Evil Twin · Deauth · PMKID · Handshake · Connexion STA</span>
     </div>
     <div class="lab-grid">
       <div class="card">
@@ -263,7 +263,11 @@ export function mount(root, ctx) {
         </div>
       </div>
       <div class="card lab-span">
-        <div class="card-head"><h2>Capture WPA2</h2></div>
+        <div class="card-head">
+          <h2>Captures WPA2</h2>
+          <span class="spacer"></span>
+          <span class="muted small mono">hashcat -m 22000</span>
+        </div>
         <div class="card-body stack">
           <div class="cfg-grid">
             <div class="cfg-field wide">
@@ -287,26 +291,37 @@ export function mount(root, ctx) {
               <span class="cfg-h">canal du BSSID</span>
             </div>
             <div class="cfg-field">
-              <label class="cfg-k" for="cm-cap-dur">Écoute par phase</label>
-              <select id="cm-cap-dur" title="Durée d'écoute de chaque phase">
+              <label class="cfg-k" for="cm-pmkid-dur">Durée PMKID</label>
+              <select id="cm-pmkid-dur" title="Durée d'écoute du PMKID">
                 <option value="10">10 s</option>
                 <option value="15" selected>15 s</option>
                 <option value="20">20 s</option>
                 <option value="30">30 s</option>
                 <option value="60">60 s</option>
               </select>
-              <span class="cfg-h">PMKID puis handshake</span>
+              <span class="cfg-h">hash WPA*01*</span>
+            </div>
+            <div class="cfg-field">
+              <label class="cfg-k" for="cm-hs-dur">Durée Handshake</label>
+              <select id="cm-hs-dur" title="Durée d'écoute du handshake M1+M2">
+                <option value="10">10 s</option>
+                <option value="15">15 s</option>
+                <option value="20" selected>20 s</option>
+                <option value="30">30 s</option>
+                <option value="60">60 s</option>
+              </select>
+              <span class="cfg-h">hash WPA*02*</span>
             </div>
           </div>
           <div class="row">
-            <button class="btn primary cap-run" id="cm-capture-run" title="Capturer un hash WPA2 (PMKID WPA*01* puis Handshake WPA*02*)">
-              <span class="cap-txt">Capturer WPA2</span><span class="cap-tag">WPA*01* / WPA*02*</span>
+            <button class="btn primary cap-run" id="cm-pmkid-run" title="Capturer un PMKID seul (hash WPA*01*)">
+              <span class="cap-txt">Capturer PMKID</span><span class="cap-tag">WPA*01*</span>
             </button>
-            <span class="cap-sub">PMKID auto puis Handshake M1+M2</span>
-            <span class="spacer"></span>
-            <span class="muted small mono">hashcat -m 22000</span>
+            <button class="btn primary cap-run" id="cm-hs-run" title="Capturer un handshake WPA2 M1+M2 seul (hash WPA*02*)">
+              <span class="cap-txt">Capturer Handshake</span><span class="cap-tag">WPA*02*</span>
+            </button>
           </div>
-          <p class="note">Une seule action : le module tente d'abord un PMKID (EAPOL M1, hash WPA*01*), puis enchaîne automatiquement sur le handshake WPA2 M1+M2 (hash WPA*02*) si aucun PMKID n'est reçu. La console de travail indique le type de hash obtenu et le rend copiable en un clic.</p>
+          <p class="note">Deux travaux indépendants sur la même cible : « Capturer PMKID » écoute uniquement le PMKID (EAPOL M1, hash WPA*01*) et « Capturer Handshake » uniquement la paire M1+M2 (hash WPA*02*). Aucun enchaînement automatique : chaque console de travail affiche le format attendu et rend le hash copiable en un clic.</p>
         </div>
       </div>
     </div>
@@ -445,10 +460,10 @@ export function mount(root, ctx) {
       lastN = Math.max(lastN, a.n);
     }
 
-    if (p.cmd === "capture") {
+    if (p.cmd === "capture") {   // portail Evil Twin : identifiants saisis, pas un hash
       toast({ title: "Identifiants capturés", sub: `${p.ssid} — ${p.user}`, kind: "bad", ttl: 9000 });
       logHost.prepend(rowEl({
-        kind: "bad", label: "Capture", cmd: "capture", text: ackSummary(p),
+        kind: "bad", label: "Portail", cmd: "capture", text: ackSummary(p),
         time: clock(a.received_at), device: a.device, rid: a.rid,
       }));
       syncConsoleButtons();
@@ -678,7 +693,8 @@ export function mount(root, ctx) {
 
   const evilBtn = root.querySelector("#cm-evil-run");
   const deauthBtn = root.querySelector("#cm-deauth-run");
-  const capBtn = root.querySelector("#cm-capture-run");
+  const pmkidBtn = root.querySelector("#cm-pmkid-run");
+  const hsBtn = root.querySelector("#cm-hs-run");
 
   // Connexion STA : association longue, donc suivi en console immédiat.
   async function runSta(btn, ssid, pass) {
@@ -705,17 +721,25 @@ export function mount(root, ctx) {
     }
   }
 
-  // Une seule action de capture : PMKID (WPA*01*) puis handshake M1+M2 (WPA*02*).
-  function syncCaptureButton() {
+  // Captures WPA2 : deux boutons indépendants, chacun avec son format de hash.
+  const CAP_BUTTONS = [
+    { job: "pmkid", btn: pmkidBtn, idle: "Capturer PMKID",
+      hint: "Capturer un PMKID seul (hash WPA*01*)" },
+    { job: "handshake", btn: hsBtn, idle: "Capturer Handshake",
+      hint: "Capturer un handshake WPA2 M1+M2 seul (hash WPA*02*)" },
+  ];
+
+  // Un travail de capture en cours se rouvre au clic ; sinon le bouton rappelle son action.
+  function syncCaptureButtons() {
     const st = jobConsoleState();
-    if (capBtn.classList.contains("is-busy")) return;
-    const label = capBtn.querySelector(".cap-txt");
-    if (!label) return;
-    const running = st.exists && !st.ended && st.job === "capture";
-    label.textContent = running ? "Ouvrir le suivi" : "Capturer WPA2";
-    capBtn.title = running
-      ? `${st.title} — en cours`
-      : "Capturer un hash WPA2 (PMKID WPA*01* puis Handshake WPA*02*)";
+    for (const { job, btn, idle, hint } of CAP_BUTTONS) {
+      if (btn.classList.contains("is-busy")) continue;
+      const label = btn.querySelector(".cap-txt");
+      if (!label) continue;
+      const running = st.exists && !st.ended && st.job === job;
+      label.textContent = running ? "Ouvrir le suivi" : idle;
+      btn.title = running ? `${st.title} — en cours` : hint;
+    }
   }
 
   function syncLabButtons() {
@@ -744,7 +768,7 @@ export function mount(root, ctx) {
         }
       }
     }
-    syncCaptureButton();
+    syncCaptureButtons();
     syncConsoleButtons();
   }
 
@@ -824,12 +848,12 @@ export function mount(root, ctx) {
     }
   }
 
-  /* ------------------------- capture WPA2 unifiée ------------------------- */
-  function readCapture() {
+  /* ---------------- captures WPA2 : PMKID et Handshake ---------------- */
+  // Cible commune aux deux travaux ; le format du hash dépend du bouton choisi.
+  function readCaptureTarget() {
     const bssid = root.querySelector("#cm-cap-bssid").value.trim();
     const ssid = root.querySelector("#cm-cap-ssid").value.trim();
     const ch = Number(root.querySelector("#cm-cap-ch").value);
-    const dur = Number(root.querySelector("#cm-cap-dur").value);
     if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) {
       toast({ title: "BSSID invalide", kind: "warn" });
       return null;
@@ -846,22 +870,66 @@ export function mount(root, ctx) {
       toast({ title: "Canal requis (1–196)", kind: "warn" });
       return null;
     }
-    return { bssid, ssid, ch, dur };
+    return { bssid, ssid, ch };
   }
 
-  capBtn.addEventListener("click", () => {
+  // Envoie uniquement la commande du bouton cliqué : ni « capture », ni bascule vers l'autre type.
+  async function runCapture(btn, job) {
     const st = jobConsoleState();
-    if (st.exists && !st.ended && st.job === "capture") { reopenJobConsole(); return; }
+    if (st.exists && !st.ended) {
+      if (st.job === job) { reopenJobConsole(); return; }        // même travail : on rouvre
+      if (st.job === "pmkid" || st.job === "handshake") {        // l'autre capture garde sa console
+        toast({
+          title: `Suivi ${st.label} en cours`,
+          sub: "Attendez la fin ou arrêtez ce travail avant de lancer l'autre capture.",
+          kind: "warn",
+        });
+        reopenJobConsole();
+        return;
+      }
+    }
     if (!state.deviceId) return toast({ title: "Aucun module", sub: "Sélectionnez un module.", kind: "warn" });
-    const p = readCapture();
-    if (!p) return;
-    startCaptureJob({
+    const target = readCaptureTarget();
+    if (!target) return;
+    const pmkid = job === "pmkid";
+    const dur = Number(root.querySelector(pmkid ? "#cm-pmkid-dur" : "#cm-hs-dur").value);
+    const restore = setBusy(btn, "Envoi…");
+    const ctl = openJobConsole({
+      job,
+      title: `${pmkid ? "PMKID" : "Handshake WPA2"} — ${target.ssid}`,
+      subtitle: pmkid ? "Hash WPA*01* · PMKID" : "Hash WPA*02* · paire M1+M2",
       device: state.deviceId,
-      bssid: p.bssid, ssid: p.ssid, ch: p.ch,
-      pmkidDur: p.dur, hsDur: p.dur,
+      steps: [
+        "Envoi au module",
+        pmkid ? "Écoute PMKID · WPA*01*" : "Écoute handshake · WPA*02*",
+        "Résultat",
+      ],
+      fields: [
+        ["BSSID", target.bssid], ["SSID", target.ssid], ["Canal", String(target.ch)],
+        ["Format", pmkid ? "WPA*01* (PMKID)" : "WPA*02* (M1+M2)"],
+        ["Durée", `${dur} s`], ["Module", state.deviceId],
+      ],
+      maxMs: (dur + 60) * 1000,
     });
-    syncLabButtons();
-  });
+    try {
+      const rid = await send(job, { bssid: target.bssid, ssid: target.ssid, ch: target.ch, dur });
+      ctl.bindRid(rid);
+      if (rid == null) ctl.finish("bad", "Échec");
+      else {
+        toast({
+          title: pmkid ? "Capture PMKID lancée" : "Capture Handshake lancée",
+          sub: `${target.ssid} · canal ${target.ch} · ${dur} s`,
+          kind: "ok", ttl: 3000,
+        });
+      }
+    } finally {
+      restore();
+      syncLabButtons();
+    }
+  }
+
+  pmkidBtn.addEventListener("click", () => runCapture(pmkidBtn, "pmkid"));
+  hsBtn.addEventListener("click", () => runCapture(hsBtn, "handshake"));
 
   /* ------------------------------ purge ------------------------------ */
   function renderCounts() {

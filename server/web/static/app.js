@@ -114,6 +114,11 @@ const compact = (n) => {
 };
 const rssiKind = (r) => (r == null ? "" : r >= -70 ? "rssi-g" : r >= -85 ? "rssi-m" : "rssi-b");
 
+// Libellés courts des travaux radio (bandeau « travail actif » et pilule de la topbar).
+const JOB_SHORT = {
+  evil: "Evil Twin", deauth: "Deauth", pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
+};
+
 function renderChrome() {
   const d = device();
   const st = d?.state || {};
@@ -129,7 +134,7 @@ function renderChrome() {
     : "Aucun module sélectionné";
 
   $("#live-work").hidden = !st.radio;
-  if (st.radio) $("#live-work-txt").textContent = String(st.radio).replace(/_/g, " ");
+  if (st.radio) $("#live-work-txt").textContent = JOB_SHORT[st.radio] || String(st.radio).replace(/_/g, " ");
   const btn = $("#scan-btn");
   if (!btn.classList.contains("is-busy")) btn.disabled = !state.deviceId;
 
@@ -145,7 +150,6 @@ on("summary", renderChrome);
 on("device", renderChrome);
 
 /* ---------- Pilule de travail radio (topbar) ---------- */
-const JOB_SHORT = { evil: "Evil Twin", capture: "Capture WPA2", deauth: "Deauth", sta: "Connexion STA" };
 const jobPill = document.createElement("div");
 jobPill.className = "job-pill";
 jobPill.id = "job-pill";

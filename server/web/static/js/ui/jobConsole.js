@@ -1,19 +1,17 @@
-// Console de travail (popup) : suivi temps réel d'un job radio (evil twin, capture WPA2, sta…).
+// Console de travail (popup) : suivi temps réel d'un job radio (evil twin, PMKID, handshake, sta…).
 // Fermer la popup ne détruit rien : l'état et les logs restent en mémoire et la pilule de la
 // topbar permet de la rouvrir en un clic. Modulaire : registerJobPayloadHandler() pour les
 // nouvelles features.
 import { el, esc, clock, copyToClipboard } from "./dom.js";
 import { on, emit } from "../store.js";
 import { sendCommand, getAcks } from "../api.js";
-import { toast } from "./toast.js";
 
 let modal, cur = null, timer = null, pollTimer = null;
 let seenN = new Set(), lastN = 0;
 const payloadHooks = new Set();
 
 const JOB_LABEL = {
-  evil: "Evil Twin", capture: "Capture WPA2", deauth: "Deauth",
-  pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
+  evil: "Evil Twin", deauth: "Deauth", pmkid: "PMKID", handshake: "Handshake", sta: "Connexion STA",
 };
 const DEFAULT_STEPS = ["Envoi au module", "En cours sur l'ESP", "Résultat"];
 
@@ -249,11 +247,24 @@ function onAck(a) {
   for (const h of payloadHooks) {
     try { if (h(p, { log, setState, setResult, addArtifact, stepAdvance }) === true) return; } catch { /* hook fautif ignoré */ }
   }
-  if (cur.job !== "capture" && p.state === "pending" && (a.rid == null || cur.rid == null || a.rid === cur.rid)) {
+  if (p.state === "pending" && (a.rid == null || cur.rid == null || a.rid === cur.rid)) {
     stepAdvance(1, "run");
   }
   if (p.cmd === "job" && p.job === cur.job) {
-    const ok = p.ok !== false;
+    if (cur.ended) return;                       // résultat déjà traité par l'ack de capture
+    const ok = p.ok !== false && (!p.err || p.err === "ESP_OK");
+    if (cur.job === "pmkid" || cur.job === "handshake") {
+      const pmkid = cur.job === "pmkid";
+      if (!ok) {
+        log(`Travail ${cur.job} terminé sans ${pmkid ? "PMKID" : "paire M1+M2"}`
+          + `${p.err && p.err !== "ESP_OK" ? ` (${p.err})` : ""}`, "warn");
+        setResult("bad", pmkid
+          ? "Aucun PMKID — hash WPA*01* non obtenu"
+          : "Aucun hash WPA*02* — aucune paire M1+M2");
+      }
+      setState(ok ? "ok" : "bad", ok ? "Terminé" : "Sans résultat");
+      return;
+    }
     setState(ok ? "ok" : "bad", ok ? "Terminé" : "Échec");
     log(`Travail ${p.job} ${ok ? "terminé (ESP_OK)" : "en erreur : " + (p.err || "?")}`, ok ? "ok" : "bad");
     return;
@@ -269,9 +280,14 @@ function onAck(a) {
     return;
   }
   if (p.cmd === "pmkid" && cur.job === "pmkid") {
-    if (p.state === "pending") return;          // ack de commande : le travail vient de démarrer
+    if (p.state === "pending") {               // ack de commande : le travail vient de démarrer
+      stepAdvance(1, "run");
+      log("Écoute PMKID en cours sur l'ESP");
+      return;
+    }
     const cible = p.ssid || p.bssid || "cible";
     if (p.ok && p.hc22000) {
+      stepAdvance(1, "ok");
       addArtifact({
         label: "Hash Hashcat 22000 · PMKID (WPA*01*)",
         value: p.hc22000,
@@ -279,20 +295,31 @@ function onAck(a) {
         kind: "ok",
       });
       log(`PMKID capturé — ${cible}`, "ok");
-      log("Ligne Hashcat 22000 prête à copier.");
+      log("Hash WPA*01* prêt à copier (hashcat -m 22000).");
       setResult("ok", "PMKID capturé — hash WPA*01*");
       setState("ok", "Capturé");
     } else {
+      stepAdvance(1, "bad");
       log(`Aucun PMKID reçu de ${cible} (AP sans KDE PMKID ou hors portée)`, "warn");
+      setResult("bad", "Aucun PMKID — hash WPA*01* non obtenu");
+      setState("bad", "Sans résultat");
     }
     return;
   }
   if (p.cmd === "handshake" && cur.job === "handshake") {
-    if (p.state === "pending") return;          // ack de commande : le travail vient de démarrer
-    if (!p.hash) {
-      log("Handshake non capturé (aucune paire M1+M2)", "warn");
+    if (p.state === "pending") {               // ack de commande : le travail vient de démarrer
+      stepAdvance(1, "run");
+      log("Écoute du handshake M1+M2 en cours sur l'ESP");
       return;
     }
+    if (!p.hash) {
+      stepAdvance(1, "bad");
+      log("Handshake non capturé (aucune paire M1+M2)", "warn");
+      setResult("bad", "Aucun hash WPA*02* — aucune paire M1+M2");
+      setState("bad", "Sans résultat");
+      return;
+    }
+    stepAdvance(1, "ok");
     addArtifact({
       label: "Hash Hashcat 22000 · Handshake (WPA*02*)",
       value: p.hash,
@@ -300,7 +327,7 @@ function onAck(a) {
       kind: "ok",
     });
     log(`Handshake capturé — BSSID ${p.bssid} · client ${p.sta}`, "ok");
-    log("Ligne Hashcat 22000 prête à copier.");
+    log("Hash WPA*02* prêt à copier (hashcat -m 22000).");
     setResult("ok", "Handshake capturé — hash WPA*02*");
     setState("ok", "Capturé");
     return;
@@ -397,134 +424,6 @@ export function openJobConsole({
     stepAdvance(index, state = "run", prev = "ok") { if (cur === jobObj) stepAdvance(index, state, prev); },
     finish(kind, text) { if (cur === jobObj) finishJob(kind, text); },
   };
-}
-
-/* --------------------- capture WPA2 unifiée --------------------- */
-// Une seule action : PMKID (WPA*01*) d'abord, puis handshake M1+M2 (WPA*02*) si besoin.
-export function startCaptureJob({ device, bssid, ssid, ch, pmkidDur = 15, hsDur = 20 }) {
-  if (!device) return null;
-  const ctl = openJobConsole({
-    job: "capture",
-    title: `Capture WPA2 — ${ssid}`,
-    subtitle: "PMKID auto puis Handshake M1+M2",
-    device,
-    steps: ["Envoi au module", "PMKID · WPA*01*", "Handshake · WPA*02*", "Résultat"],
-    fields: [
-      ["BSSID", bssid], ["SSID", ssid], ["Canal", String(ch)],
-      ["PMKID", `${pmkidDur} s`], ["Handshake", `${hsDur} s`], ["Module", device],
-    ],
-    maxMs: (pmkidDur + hsDur + 120) * 1000,
-  });
-  const job = cur;
-  const cap = { bssid, ssid, ch, pmkidDur, hsDur, phase: "pmkid", handshakeSent: false };
-
-  const sendPhase = async (cmd, params, dur) => {
-    try {
-      const { rid } = await sendCommand(device, cmd, params);
-      if (cur !== job || job.ended) return;
-      job.rid = rid;
-      log(`Commande « ${cmd} » envoyée — écoute ${dur} s (rid ${rid})`);
-      if (cmd === "pmkid") {
-        toast({ title: "Capture WPA2 lancée", sub: `${ssid} · canal ${ch}`, kind: "ok", ttl: 3000 });
-      }
-      notify();
-    } catch (e) {
-      if (cur !== job || job.ended) return;
-      log(`Commande « ${cmd} » refusée : ${e.message}`, "bad");
-      toast({ title: "Capture WPA2 refusée", sub: e.message, kind: "bad" });
-      setResult("bad", "Envoi impossible");
-      finishJob("bad", "Échec");
-    }
-  };
-
-  const chainHandshake = () => {
-    if (cur !== job || job.ended || cap.handshakeSent) return;
-    cap.handshakeSent = true;
-    cap.phase = "handshake";
-    ctl.stepAdvance(2, "run", "ok");
-    log("Phase 2/2 — handshake WPA2 M1+M2 (WPA*02*)");
-    sendPhase("handshake", { bssid, ssid, ch, dur: hsDur }, hsDur);
-  };
-
-  ctl.onPayload((p) => {
-    if (cur !== job || job.ended) return false;
-
-    if (p.cmd === "pmkid") {
-      if (p.state === "pending") {               // ack de commande : la phase démarre
-        ctl.stepAdvance(1, "run");
-        log("Écoute PMKID en cours sur l'ESP");
-        return true;
-      }
-      if (p.ok && p.hc22000) {
-        cap.phase = "done";
-        ctl.stepAdvance(1, "ok");
-        addArtifact({
-          label: "Hash Hashcat 22000 · PMKID (WPA*01*)",
-          value: p.hc22000,
-          sub: [ssid ? `SSID « ${ssid} »` : "", bssid ? `BSSID ${bssid}` : ""].filter(Boolean).join(" · "),
-          kind: "ok",
-        });
-        log(`PMKID capturé sur « ${ssid} »`, "ok");
-        log("Hash WPA*01* prêt à copier (hashcat -m 22000).");
-        setResult("ok", "PMKID capturé — hash WPA*01*");
-        finishJob("ok", "Capturé");
-        return true;
-      }
-      log("Aucun PMKID (WPA*01*) sur la cible — bascule sur le handshake.", "warn");
-      ctl.stepAdvance(1, "skip");
-      chainHandshake();
-      return true;
-    }
-
-    if (p.cmd === "handshake") {
-      if (p.state === "pending") {               // ack de commande : la phase démarre
-        ctl.stepAdvance(2, "run");
-        log("Écoute du handshake M1+M2 en cours sur l'ESP");
-        return true;
-      }
-      if (cap.phase !== "handshake") return true;
-      if (p.hash) {
-        cap.phase = "done";
-        ctl.stepAdvance(2, "ok");
-        addArtifact({
-          label: "Hash Hashcat 22000 · Handshake (WPA*02*)",
-          value: p.hash,
-          sub: [`BSSID ${p.bssid || bssid}`, `client ${p.sta || "?"}`].join(" · "),
-          kind: "ok",
-        });
-        log(`Handshake capturé sur « ${ssid} » (client ${p.sta || "?"})`, "ok");
-        log("Hash WPA*02* prêt à copier (hashcat -m 22000).");
-        setResult("ok", "Handshake capturé — hash WPA*02*");
-        finishJob("ok", "Capturé");
-      } else {
-        cap.phase = "done";
-        log("Handshake non capturé (aucune paire M1+M2 reçue)", "bad");
-        setResult("bad", "Aucun hash — ni WPA*01* ni WPA*02*");
-        finishJob("bad", "Sans résultat");
-      }
-      return true;
-    }
-
-    if (p.cmd === "job" && (p.job === "pmkid" || p.job === "handshake")) {
-      // Ack de fin de travail : le résultat est déjà traité, sinon on enchaîne / on solde.
-      if (cap.phase === "done" || job.ended) return true;
-      if (p.job === "pmkid") {
-        cap.phase = "handshake";
-        ctl.stepAdvance(1, "skip");
-        chainHandshake();
-      } else {
-        log(`Travail handshake terminé sans paire M1+M2${p.err && p.err !== "ESP_OK" ? ` (${p.err})` : ""}`, "bad");
-        setResult("bad", "Aucun hash — ni WPA*01* ni WPA*02*");
-        finishJob("bad", "Sans résultat");
-      }
-      return true;
-    }
-    return false;
-  });
-
-  log("Phase 1/2 — capture PMKID (WPA*01*)");
-  sendPhase("pmkid", { bssid, ssid, ch, dur: pmkidDur }, pmkidDur);
-  return ctl;
 }
 
 export function jobConsoleState() {
