@@ -82,3 +82,23 @@ Pistes de durcissement et d'extension identifiées pour la suite du projet :
   exécuter localement en Wi-Fi une découverte ARP bornée (`/24`) + sondage TCP non-bloquant sur
   quelques ports usuels pour vérifier l'isolation client/passerelle et ne remonter qu'un résumé
   JSON (~2–5 Ko) sur MQTT, sans saturer le lien UART 115 200 bauds.
+
+## Limitations matérielles connues (liaison 4G UART / pivot TCP)
+
+- **Goulet d'étranglement UART 115 200 bauds + CMUX sans RTS/CTS (~10 Ko/s utiles)** :
+  toute la connectivité cellulaire (PPP + commandes AT GNSS/RSSI + C2 MQTT) passe par un unique
+  lien série asynchrone à 115 200 bauds sans contrôle de flux matériel. Ce débit est largement
+  suffisant pour le C2 MQTT et l'exfiltration WiGLE, mais rend impraticable le **relais/pivot TCP
+  via MQTT** ou le **tunneling NAT** (latence élevée, saturation des FIFOs UART, risque de perte
+  des échos LCP et déconnexion du C2).
+- **Pourquoi pas en SPI ?** Le modem **SIMCom A7670E** ne propose **pas** d'interface SPI pour
+  transporter PPP/IP vers un microcontrôleur hôte (ses interfaces de données sont uniquement
+  **UART** et **USB 2.0 ECM/RNDIS**).
+- **Pistes matérielles pour lever cette limite en V2** :
+  1. **UART haute vitesse avec contrôle de flux matériel (`RTS/CTS`)** : câbler `RTS/CTS` et passer
+     le A7670E à `460 800` ou `921 600` bauds (`AT+IPR=`) → ~40 à 85 Ko/s utiles (×4 à ×8).
+  2. **USB 2.0 Host (ECM / RNDIS)** : nécessite un hôte doté d'un contrôleur USB-OTG Host
+     (ex. **ESP32-S3** ou **Orange Pi Linux**, l'ESP32-C5 n'ayant pas d'USB Host), pour exploiter
+     le débit réel LTE Cat-1 (jusqu'à 10 Mbps DL / 5 Mbps UL).
+  3. **Déport du traitement sur le capteur** : exécuter la logique localement en Wi-Fi (ex.
+     inventaire LAN en mode STA) et n'envoyer que le résumé JSON par MQTT.
