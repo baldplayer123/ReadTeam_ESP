@@ -198,7 +198,7 @@ Pile `scan_task` : 2 040 o jamais utilisés sur 4 096 (marge > 1 Ko : taille gar
 
 ## F11 — Connexion MQTT, présence et LWT (2026-12-07)
 
-Broker : Mosquitto du dossier `server/` sur le VPS (port 1883, **sans TLS**, mot de passe + ACL par compte), tableau de bord local au VPS (tunnel SSH). esp-mqtt en PSRAM : pile de la tâche, tampons, outbox (`sdkconfig.defaults`) ; d'où l'interdiction d'écrire en flash/NVS dans le handler (sauvegarde de l'intervalle F13 à faire dans `scan_task`).
+Broker : Mosquitto du dossier `server/` sur le VPS (port 1883, **sans TLS**, mot de passe + ACL par compte), tableau de bord local au VPS (tunnel SSH). L'option TLS (`CONFIG_APP_MQTT_TLS`, port 8883) est décrite dans la section « mqtt-tls » plus bas : elle n'est pas déployée à ce jour et le firmware livré reste en clair sur 1883. esp-mqtt en PSRAM : pile de la tâche, tampons, outbox (`sdkconfig.defaults`) ; d'où l'interdiction d'écrire en flash/NVS dans le handler (sauvegarde de l'intervalle F13 à faire dans `scan_task`).
 
 | Test | Résultat | Détail |
 | --- | --- | --- |
@@ -232,10 +232,12 @@ Le « 1 redémarrage du modem » au démarrage est attendu après un reflash : l
 
 Commandes `scan`, `interval`, `status` sur `ecole/<id>/cmd`, réponse sur `ack` ; intervalle sauvegardé en NVS par `scan_task`. Le serveur demande `status` à chaque `online` puis toutes les 60 s (fiche du module ; réponses automatiques masquées dans l'onglet Commandes).
 
+**Relevé du 2026-12-14 (état actuel du code).** La liste des commandes s'est élargie depuis cette entrée : `config` (réglages de session `interval`, `wifi_passes`, `ble_ms`, `passive_only`, écrits en NVS dans le namespace `cfg` par `scan_task`, jamais depuis la tâche MQTT), puis les travaux `pmkid`, `handshake`, `deauth`, `evil`, `wps`, `lan`, `pause`, `resume`, `sta` et la commande `ota` (sections « F15 » et suivantes ci-dessous). Seul `status` est validé à ce jour ; `scan`, `interval`, `config` et la persistance en NVS restent à rejouer.
+
 | Test | Résultat | Détail |
 | --- | --- | --- |
 | Build | OK | Sans avertissement ; selftests F1 à F12 OK (F12 : 192 lignes en 7 messages ≤ 4 096 o avec SSID et noms de longueur max) |
-| F13-03 (premier démarrage) | OK | `aucun réglage sauvegardé : intervalle par défaut 300 s` |
+| F13-03 (premier démarrage) | OK | `aucun réglage sauvegardé : intervalle par défaut 300 s` (message d'origine ; le code actuel journalise `aucun réglage sauvegardé` puis `réglages : intervalle 300 s, 2 passe(s) Wi-Fi, BLE 10000 ms, actif`) |
 | F13-T1 `status` | OK | Réponse avec `rid` recopié, `ok:true`, champs complets ; fiche du site remplie |
 | F13-T1 `scan` / `interval` | reporté | |
 | F13-T2 (JSON invalides, bornes) | reporté | |
@@ -364,15 +366,20 @@ modifier le firmware PMKID sur la seule base de ce timeout.
 ## Fusions récentes — état vérifié (2026-12-13 et 2026-12-14)
 
 Synthèse des fonctions fusionnées dans `main` après les entrées F0 à F15 ci-dessus. Aucun test
-terrain n'est consigné pour ces fonctions : chaque ligne de recette reste à faire et sera cochée
-avec son log. Seuls les builds et les contrôles de syntaxe sont des résultats, relevés sur l'arbre
-de travail au commit `352e654` (dernier commit de code).
+terrain n'est consigné pour ces fonctions : chaque ligne de recette reste **à exécuter** et sera
+cochée avec son log. Seuls les builds et les contrôles de syntaxe sont des résultats, relevés sur
+l'arbre de travail du commit `352e654` au commit `9358724` inclus (dernier commit de code ; les
+commits suivants ne touchent que la documentation). Ces résultats ne valent pas recette : le test
+d'endurance 24 h (F14-T7), le PMKID positif, la validation `hashcat -m 22000` et les recettes
+WPS/LAN restent **non validés**.
 
 | Vérification | Résultat | Détail |
 | --- | --- | --- |
 | Build release (`-Werror`, sans TLS) | OK | `build-verify-release/projet_esp32c5.bin` : 1 588 336 o (0x183c70), plus petite partition d'application 3 Mo, 50 % libres |
 | Build release avec `CONFIG_APP_MQTT_TLS=y` | OK | même arbre, option ajoutée pour l'essai : 1 588 528 o ; avertissement CMake attendu, `certs/ca.crt` absent (repli sur le bundle de CA d'ESP-IDF) |
 | `node --check` (JS modifiés) | OK | `ui/dom.js`, `ui/jobConsole.js`, `networkDetail.js`, `views/commands.js`, `views/commands/shared.js` et les sept modules `views/commands/tabs/*.js` |
+| `node --check` (commits `820b70a`, `9358724`) | OK | `static/app.js`, `ui/dom.js`, `views/device.js`, `views/map.js`, `views/networks.js`, `views/sessions.js`, `views/stats.js`, `views/commands/tabs/ble.js` |
+| `python3 -m py_compile` (serveur) | OK | `server/web/app.py`, `bridge.py`, `db.py`, `wigle.py` |
 
 ### api-commands-guard — refus des cibles WPA2 non compatibles (2026-12-13, `89b0fbf`)
 
@@ -571,4 +578,84 @@ inchangées.
 | Build release (`-Werror`) | OK | vue web seule, aucun changement firmware |
 | Recette, non-régression des onglets | à exécuter | chaque onglet s'ouvre, les commandes (`config`, `status`, `pmkid`, `handshake`, `evil`, `wps`, `lan`) restent joignables et les identifiants de champs utilisés par les autres vues sont inchangés |
 | Recette, rendu WPS et LAN | à exécuter | tableau WPS et tableau LAN affichés à partir d'un ack réel, valeurs absentes rendues sans erreur |
+
+### ble-ext — onglet BLE et alertes `ext` côté serveur (2026-12-14, `820b70a`)
+
+Le pont MQTT s'abonne à `ecole/<id>/ext` : un message `cmd:"ble_alerts"` (résumé publié une fois
+par session par `components/scanners/ble_match.c`) est contrôlé (taille ≤ `EXT_MSG_MAX` = 4 096 o,
+JSON objet, `cmd` attendu), puis conservé en mémoire bornée par module (`db.EXT_KEEP` = 50
+dernières alertes, aucune table SQLite ni migration) et diffusé sur le flux SSE (`type:"ext"`). Un
+message illisible est seulement journalisé (`alerte ext ignorée …`) : le flux des autres modules
+continue. L'API expose `GET /api/ext` (`device` optionnel, `limit` de 1 à 50) pour reconstruire
+l'onglet après un rechargement. Côté interface, l'onglet `ble` de la vue Commandes affiche ces
+résumés (compteurs par famille, au plus trois exemples, RSSI en complément) et rappelle qu'un
+skimmer reste une hypothèse (`certain:false`).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| `node --check` | OK | `views/commands/tabs/ble.js` |
+| `python3 -m py_compile` | OK | `server/web/app.py`, `bridge.py`, `db.py` |
+| Recette, message `ext` de bout en bout | à exécuter | un résumé `ble_alerts` d'un module apparaît dans l'onglet BLE et dans `GET /api/ext`, et survit à un rechargement de la page |
+| Recette, borne mémoire | à exécuter | 51 alertes envoyées : seules les 50 dernières sont conservées, `total`/`truncated` cohérents, aucune écriture SQLite |
+| Recette, message invalide | à exécuter | JSON invalide, objet d'une autre commande et message > 4 096 o ignorés avec un log `alerte ext ignorée`, flux SSE des autres modules intact |
+
+### ui-lecture — passe de lisibilité de l'interface C2 (2026-12-14, `9358724`)
+
+`ui/dom.js` gagne des briques d'affichage réutilisables (`plural`, `countLabel`, `kpiTile`, `badge`,
+`typeBadge`, `secBadge`, `dot`, `rssiCell`) ; celles qui insèrent du texte passent par `esc()`. Les
+vues `device`, `map`, `networks`, `sessions`, `stats`, `app.js` et `style.css` sont réalignées sur ces
+briques (tuiles KPI homogènes, badges de type et de sécurité, cellules de signal). Aucun changement
+de commande, de route API ni de firmware.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| `node --check` | OK | `static/app.js`, `ui/dom.js`, `views/device.js`, `views/map.js`, `views/networks.js`, `views/sessions.js`, `views/stats.js` |
+| Recette, non-régression visuelle | à exécuter | chaque vue s'affiche sans erreur console, les valeurs absentes restent « — », aucun HTML non échappé (SSID, nom de réseau, nom BLE) |
+| Recette, identifiants de champs | à exécuter | les vues Commandes et le détail réseau lisent toujours les mêmes champs de l'API (aucun renommage) |
+
+### cmd-hmac — signature HMAC des commandes : prototype non retenu (2026-12-13 et 2026-12-14, branche `feat/p3-cmd-hmac`, `b08ed25`)
+
+Un prototype de signature HMAC-SHA256 des commandes C2, avec anti-rejeu, a été développé sur la
+branche `feat/p3-cmd-hmac` (commit `b08ed25`, 2026-12-13) : `CMD_HMAC_KEY` optionnelle dans
+`secrets.h`, `seq` + `sig` en forme canonique (`cmd/v1`), refus d'un `seq` qui n'est pas strictement
+croissant (namespace NVS `cmd`), mode legacy inchangé sans clé, plus des ajouts côté serveur dans
+`server/setup.sh` et `server/web/bridge.py`.
+
+**Décision : prototype non retenu et non fusionné.** La branche n'est pas dans `main` (vérifié :
+`git merge-base --is-ancestor feat/p3-cmd-hmac main` est faux) et n'y sera pas intégrée : l'apport
+est jugé insuffisant face au coût de migration (reprise de l'initialisation NVS et de
+l'enregistrement du handler dans l'`app_main.c` actuel, reprise de `setup.sh` et `bridge.py`,
+reflashage des modules) et face au maintien de deux modes de commande (non signé et signé). Rien
+n'est donc implémenté dans le firmware livré : `ALLOWED_CMDS` de `server/web/app.py` ignore `seq`
+et `sig`, et les commandes restent authentifiées par le compte MQTT (mot de passe + ACL). La
+branche est conservée telle quelle, pour référence.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| État dans `main` | non fusionné | aucune modification de la branche n'est présente dans `main` ; rien à tester côté firmware livré |
+| Recette HMAC (signature, refus, anti-rejeu) | non exécutée | sans objet tant que la décision vaut ; les critères restent sur la branche et dans `docs/TODO.md`, dont la section « Signature HMAC des commandes — non fusionnée » décrit encore une reprise possible : cette entrée la clôt |
+
+## Audit de cohérence des chiffres (2026-12-14)
+
+Relecture de toutes les entrées ci-dessus : aucune mesure passée n'est supprimée ni modifiée, les
+divergences sont signalées ici. Les noms de commandes cités (`scan`, `interval`, `config`, `status`,
+`pmkid`, `handshake`, `deauth`, `evil`, `wps`, `lan`, `pause`, `resume`, `sta`, `ota`) correspondent
+aux branches de `on_command()` dans `main/app_main.c` et aux `job_submit_*()` de
+`components/control/jobs.c` ; les bornes citées (`PMKID_TIMEOUT_MAX_S`, `HANDSHAKE_MAX_S`,
+`WPS_MAX_S`, `DEAUTH_MAX_S` = 60 s ; `LAN_TIMEOUT_S` = 30 s, `LAN_MARGIN_S` = 5 s,
+`LAN_PREFIX_MIN` = 24, `LAN_HOST_MAX` = 16 ; `RECOVERY_MAX_PPP_FAILS` = 3,
+`RECOVERY_MAX_SIM_FAILS` = 2 ; `MQTT_BACKOFF_*` = 10/30/60 s) sont conformes à
+`components/core/include/app_config.h`. Seul `ota` n'est pas exposé par `ALLOWED_CMDS`, comme déjà
+consigné dans la section « ota ».
+
+| Point | Valeurs relevées | Statut |
+| --- | --- | --- |
+| RAM interne minimum après les réglages Wi-Fi | F8 : **131 804 o** ; F9 (ligne « Après Wi-Fi ») : **108 444 o** | **Contradiction** (≈ 23 Ko). Les deux mesures sont conservées : builds différents, et l'image de F9 embarque déjà le code NimBLE (coût fixe ≈ 26 Ko, cf. F9). À rejouer avant de citer une référence unique. |
+| RAM interne minimum avant Wi-Fi | F8 : **232 104 o** ; F9 (ligne « Avant Wi-Fi ») : **159 924 o** | **Contradiction** (≈ 72 Ko), même cause présumée (code et tampons BLE liés dans l'image F9). Non tranchée. |
+| RAM interne avant modem | F5 : libre **264 411 o**, minimum **232 032 o** ; F9 (ligne « Avant le modem (F5, sans Wi-Fi ni BLE) ») : libre **285 627 o**, minimum **253 608 o** | Écart ≈ 21 Ko : la ligne de F9 n'est pas la mesure de F5 mais un relevé sur l'image F9 (Wi-Fi et BLE liés, non initialisés). Le libellé de cette ligne est ambigu et ne doit pas servir de référence F5. |
+| RAM interne après démarrage complet | F10 : minimum 68 004 o ; F11 : 69 204 o ; F12 : 64 284 o | Cohérent avec les explications données (MQTT en PSRAM, `cloud_task` en RAM interne). Le minimum remonte de 1,2 Ko en F11 puis redescend de 4,9 Ko en F12 : à surveiller, pas une contradiction. |
+| Taille d'image | F0 : **195 856 o**, partition factory 3 Mo à 94 % libre ; builds récents : **1 588 336 o**, 50 % libres sur `ota_0` | Pas une contradiction : squelette sans Wi-Fi, BLE, MQTT ni TLS d'un côté, image complète sur table dual OTA de l'autre. Les deux chiffres ne sont pas comparables pour un budget. |
+| PSRAM | F0 : 8 192 Ko ; F2 : libre **8 386 052 o** | Cohérent (8 Mio = 8 388 608 o). |
+| Durées de session | F8 : scan 2 passes ≈ 10,4 s (13,7 s avec la passe passive) ; F10-T6 : session 20,5 s à chaud, 30,5 s à froid, 23,8 s avec la passe passive ; budget `SESSION_MAX_MS` = 60 s | Cohérent (Wi-Fi ≈ 10 s + BLE 10 s). |
+| Endurance 24 h, PMKID positif, Hashcat, recettes WPS/LAN | F14-T7 : reporté ; F15-T14 positif : à faire ; `hashcat -m 22000` : à faire ; recettes WPS et LAN : à exécuter | **Non validés** : aucune entrée ne les déclare OK et aucune sortie d'outil n'est jointe au dépôt. |
 
