@@ -360,3 +360,215 @@ comportement : il n'existe pas de correction uniquement par `hostapd.conf`. Cons
 les tests Handshake et PMKID négatif ; pour un PMKID positif, utiliser un AP de laboratoire qui
 annonce réellement ce KDE ou une variante de Hostapd patchée/recompilée pour WPA-PSK. Ne pas
 modifier le firmware PMKID sur la seule base de ce timeout.
+
+## Fusions récentes — état vérifié (2026-12-13 et 2026-12-14)
+
+Synthèse des fonctions fusionnées dans `main` après les entrées F0 à F15 ci-dessus. Aucun test
+terrain n'est consigné pour ces fonctions : chaque ligne de recette reste à faire et sera cochée
+avec son log. Seuls les builds et les contrôles de syntaxe sont des résultats, relevés sur l'arbre
+de travail au commit `352e654` (dernier commit de code).
+
+| Vérification | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`, sans TLS) | OK | `build-verify-release/projet_esp32c5.bin` : 1 588 336 o (0x183c70), plus petite partition d'application 3 Mo, 50 % libres |
+| Build release avec `CONFIG_APP_MQTT_TLS=y` | OK | même arbre, option ajoutée pour l'essai : 1 588 528 o ; avertissement CMake attendu, `certs/ca.crt` absent (repli sur le bundle de CA d'ESP-IDF) |
+| `node --check` (JS modifiés) | OK | `ui/dom.js`, `ui/jobConsole.js`, `networkDetail.js`, `views/commands.js`, `views/commands/shared.js` et les sept modules `views/commands/tabs/*.js` |
+
+### api-commands-guard — refus des cibles WPA2 non compatibles (2026-12-13, `89b0fbf`)
+
+La vue Commandes classe l'AuthMode d'un réseau récent avant toute capture (`wpa2CaptureSupport()`
+dans `ui/dom.js`) en trois états : `compatible` (WPA2-PSK, avec le drapeau `transition` quand
+WPA2/WPA3 impose à la station de négocier WPA2-PSK), `incompatible` (WPA3-SAE seul, Enterprise
+EAP/802.1X, OWE, WEP, WPA1, WAPI, DPP, réseau ouvert) ou `unknown` (AuthMode absent ou illisible).
+Une cible `incompatible` est retirée de la liste des cibles proposées, un bandeau l'explique et les
+deux boutons `pmkid` / `handshake` sont neutralisés (`disabled` + infobulle) : aucun appel API n'est
+envoyé. Une cible manuelle absente des réseaux récents reste `unknown` et n'est jamais bloquée. Le
+mode transition affiche l'exigence de négociation WPA2-PSK sans bloquer la capture.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| `node --check` | OK | `ui/dom.js`, `networkDetail.js`, `views/commands.js` |
+| Build release (`-Werror`) | OK | aucun fichier firmware touché (vue web seule) |
+| Recette interface, cible WPA3-SAE ou réseau ouvert | à exécuter | boutons grisés, bandeau de refus, cible absente de la liste ; vérifier qu'aucune requête `/api/cmd` n'est émise |
+| Recette interface, cible WPA2/WPA3 (transition) | à exécuter | bandeau de transition, boutons actifs, capture `pmkid` puis `handshake` toujours envoyée |
+| Recette interface, cible manuelle (BSSID inconnu) | à exécuter | état « compatibilité à confirmer », boutons actifs, pas de blocage |
+
+### hashcat-export — téléchargement d'un artefact `.22000` (2026-12-13, `996f24f`)
+
+La console de travail (`ui/jobConsole.js`) ajoute un bouton « Télécharger » sur les artefacts dont
+la valeur commence par `WPA*01*` (PMKID) ou `WPA*02*` (handshake). Le téléchargement produit un
+`Blob` `text/plain` contenant exactement la ligne Hashcat 22000 suivie d'un retour à la ligne, sous
+le nom `<cible>-<pmkid|handshake>.22000` : la cible (SSID ou BSSID) est normalisée (NFKD, tout
+caractère hors `A-Za-z0-9_-` remplacé par un tiret, 40 caractères au plus, `capture` par défaut).
+Le bouton passe en « Téléchargé » 1,3 s puis retrouve son libellé ; l'URL du `Blob` est révoquée
+après 1 s. Aucun autre artefact (identifiants du portail, résumé `lan`, relevé `wps`) n'est
+proposé au téléchargement.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| `node --check` | OK | `ui/jobConsole.js` |
+| Build release (`-Werror`) | OK | vue web seule, aucun changement firmware |
+| Recette navigateur, hash `WPA*02*` présent | à exécuter | fichier `.22000` téléchargé, contenu identique au hash affiché (une ligne, retour à la ligne final) |
+| Recette navigateur, hash `WPA*01*` présent | à exécuter | nom de fichier en `-pmkid.22000`, contenu inchangé |
+| Recette navigateur, artefact non Hashcat | à exécuter | aucun bouton « Télécharger » |
+
+### wps — travail passif d'analyse WPS (2026-12-13, `af68d07`)
+
+Travail `wps` (bssid, `ch`, `dur` ≤ `WPS_MAX_S` = 60 s, 20 s par défaut) exécuté par l'arbitre
+radio : fenêtre promiscuous limitée aux trames de gestion sur le canal ciblé, lecture des beacons et
+réponses de sonde portant l'IE 221 (OUI `00:50:F2`, type 4), aucune émission, aucune association et
+aucune écriture NVS. Attributs extraits : version (0x104A), état (0x1044), Selected Registrar
+(0x1041), Device Password ID (0x1012), Config Methods (0x1008), AP Setup Locked (0x1057),
+fabricant (0x1021), modèle (0x1023) et nom d'appareil (0x1011) ; le parseur retient la première
+occurrence de chaque attribut et s'arrête proprement sur un IE tronqué. Relevé borné à
+`WPS_AP_MAX` = 16 AP, l'AP ciblé classé en tête, publié sur `ack` (`cmd:"wps"`, `ok`, `bssid`,
+`ch`, `dur`, `found`, `aps[]` avec `bssid`, `ch`, `rssi`, `ssid`, `version`, `state`,
+`selected_registrar`, `dp_id`, `config_methods`, `manufacturer`, `model`, `device_name`, `locked`).
+L'API valide le BSSID, le canal (1–196) et `dur` (1–60 s).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`) | OK | `components/control/wps.c` et `jobs.c` compilés sans avertissement |
+| Recette, AP WPS connu du laboratoire | à exécuter | ack `cmd:"wps"` avec `found` ≥ 1, champs fabricant/modèle/nom conformes à l'interface de l'AP |
+| Recette, absence d'émission | à exécuter | aucune trame émise pendant la fenêtre (capture externe), aucune association, aucun échange NVS |
+| Recette, bornage `dur` | à exécuter | `dur` > 60 s refusé par l'API ; fenêtre appliquée ≤ `WPS_MAX_S`, promiscuous coupé, canal et mode rendus |
+| Recette, RAM après le travail | à exécuter | minimum de RAM interne revenu à sa valeur d'avant travail |
+
+### lan — inventaire LAN local en mode STA (2026-12-13, `b4f31dd`)
+
+Travail `lan` (ssid, pass, `dur` 10–120 s, 60 s par défaut) : association en `WIFI_STA_DEF` avec
+attente du bail DHCP bornée à `LAN_TIMEOUT_S` = 30 s, puis découverte ARP plafonnée à un /24
+(`LAN_PREFIX_MIN` = 24, deux passes, 8 requêtes par lot, 200 ms entre lots) et sondage TCP de
+`22, 53, 80, 443, 445, 3389, 8080, 8443` (8 sockets simultanés, 300 ms par port et par socket).
+Seuls `LAN_HOST_MAX` = 16 hôtes sont retenus. `PPP_DEF` reste la route par défaut pendant tout le
+travail : le C2 MQTT continue de passer par la 4G et aucun trafic n'est relayé. Le résumé publié sur
+`ack` (`cmd:"lan"`) porte l'IP, le masque, la passerelle, la durée, une liste d'hôtes (`ip`, `mac`,
+`ports[]`) et un statut d'isolation déduit de la découverte (« passerelle seule répondante » =
+AP isolation probable), soit quelques kilo-octets au plus.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`) | OK | `components/control/jobs.c` compilé sans avertissement |
+| Recette, réseau de laboratoire | à exécuter | bail obtenu, nombre d'hôtes plausibles, ports ouverts conformes aux services connus du réseau |
+| Recette, AP isolation | à exécuter | comparaison avec un réseau sans isolation : statut « probable » seulement quand la passerelle est la seule répondante |
+| Recette, continuité du C2 | à exécuter | MQTT et sessions de scan intacts pendant et après l'audit, route `PPP_DEF` rendue |
+| Recette, bornage | à exécuter | `dur` hors 10–120 s refusé par l'API ; l'échéance radio du travail vaut `LAN_TIMEOUT_S` + `dur` + `LAN_MARGIN_S` (5 s), un dépassement étant traité par l'arbitre |
+
+### ble-alerts — classification passive et alerte `ext` (2026-12-13, `f7dc2e1`)
+
+La classification (`components/scanners/ble_match.c`) repose sur les annonces déjà captées par
+`ble_adv_parse()` : Find My / AirTag (Company ID Apple `0x004C` avec UUID16 `0xFD6F`), trackers Tile
+(`0xFEEC` et `0xFE9F`), SmartTag (`0xFD5A`) et TrackR (`0xFEA4`), tous classés `tag`, HID
+(apparence `0x03C0`–`0x03C4` ou, en mode large, UUID16 `0x1812`), et skimmer (nom de module
+d'usine listé ; en mode large s'ajoute le profil module générique : sans nom, connectable, adresse
+statique, Company ID `0x02E5` et RSSI ≥ `BLE_ALERT_NEAR_DBM`). Le RSSI n'est jamais une preuve :
+les autres conditions portent la décision et un skimmer reste une hypothèse (`"certain": false`).
+Le résumé est publié une fois par session sur `ecole/<id>/ext` : `cmd:"ble_alerts"`, `mode`
+(`strict` par défaut, `large`), `suspects`, compteurs par famille (`skimmer`, `airtag`, `tag`,
+`hid`), et au plus trois exemples (`k`, `addr`, nom), message borné à `BLE_ALERT_MSG_MAX` = 512 o.
+Les appareils déjà comptés sont mémorisés dans une table de 16 entrées pour ne pas être comptés
+deux fois. Le selftest F9-11 couvre les cinq familles, une annonce neutre (RSSI seul), une annonce
+tronquée et la remise à zéro du résumé.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`) | OK | `components/scanners/ble_match.c` compilé sans avertissement |
+| Recette, selftest F9-11 | à exécuter | ligne `selftest F9-11 OK` au démarrage (familles, neutre, tronquée, remise à zéro) |
+| Recette, message `ext` | à exécuter | un seul message par session, champs et exemples conformes, taille ≤ 512 o |
+| Recette, faux positifs en mode strict | à exécuter | lieu public : aucun `skimmer` remonté pour de simples écouteurs ou claviers nommés ; vérifier que les AirTag/Tile comptés ne sont pas des passages multiples du même appareil |
+| Recette, mode large | à exécuter | comparer `strict` et `large` (`BLE_ALERT_STRICT`) sur la même session : le mode large doit ajouter des rappels sans introduire de certitude |
+
+### mqtt-tls — MQTT chiffré, option et état de déploiement (2026-12-13, `17085b2`)
+
+Option `CONFIG_APP_MQTT_TLS` (désactivée par défaut) : le client se connecte en
+`mqtts://…:8883` au lieu de `mqtt://…:1883`. La CA du broker est embarquée dans l'image quand
+`components/cloud/certs/ca.crt` existe (`EMBED_TXTFILES`, fichier produit par `server/setup.sh` et
+hors dépôt) ; sans ce fichier, la compilation passe et le client retombe sur le bundle de CA
+d'ESP-IDF avec un avertissement CMake et un log au démarrage. Les contextes et tampons mbedTLS
+(≈ 16 Ko par session) sont alloués en PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`).
+Côté serveur, `server/mqtt/mosquitto.conf` déclare deux listeners : 1883 en clair et 8883 en TLS
+(`cafile`, `certfile`, `keyfile`, `tls_version tlsv1.2`).
+
+État de déploiement : le listener 8883 n'est pas déployé ni joignable, aucun certificat
+(`ca.crt`, `server.crt`, `server.key`) n'est présent dans l'arbre, et le firmware livré reste
+compilé sans TLS. Aucune connexion TLS réelle n'a donc été observée à ce jour.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`), TLS désactivé | OK | 1 588 336 o, aucune erreur |
+| Build release (`-Werror`), `CONFIG_APP_MQTT_TLS=y` | OK | 1 588 528 o ; avertissement CMake « MQTT TLS activé sans certs/ca.crt » attendu |
+| Recette, génération de la PKI et écoute 8883 | à exécuter | `server/setup.sh` produit `ca.crt`/`server.crt`/`server.key`, listener 8883 joignable, 1883 fermé depuis Internet |
+| Recette, connexion chiffrée du module | à exécuter | `connecté au broker` avec `mqtts://…:8883`, certificat vérifié par la CA embarquée, `online` reçu côté serveur |
+| Recette, RAM avec TLS | à exécuter | minimum de RAM interne après connexion TLS (tampons en PSRAM) comparé à la référence F11 (≈ 69 Ko au démarrage) |
+
+### ota — double partition, rollback et commande (2026-12-13, `1db524a`)
+
+`partitions.csv` passe en table dual OTA : `otadata` 8 Ko à 0x11000, `ota_0` 3 Mo à 0x20000,
+`ota_1` 3 Mo à 0x320000, `coredump` 64 Ko à 0x620000, 9,8 Mo libres. Une OTA n'écrit que
+l'application ; le passage depuis l'ancienne table `factory` demande un flash série. La commande
+`ota` (firmware) accepte une URL `https://` dont l'hôte est exactement `OTA_URL_HOST`
+(valeur de remplacement `ota.redteam.example`, à aligner sur le SAN du certificat), avec un chemin
+absolu et sans identifiant, longueur ≤ `OTA_URL_MAX` = 192. Le téléchargement tourne dans une tâche
+temporaire de 8 Ko en RAM interne (la PSRAM est inaccessible pendant une écriture Flash), avec un
+timeout HTTP de 15 s, un tampon de 4 Ko et un redémarrage 2 s après l'ack. `ota_confirm_tick()`
+confirme l'image après un démarrage sain et une connexion MQTT ; tant qu'elle n'est pas confirmée,
+l'image reste `PENDING_VERIFY` et le bootloader revient à la précédente au redémarrage suivant
+(`CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP`). Conséquence assumée : sans 4G au démarrage,
+l'image n'est pas confirmée.
+
+État réel : la commande existe côté firmware mais n'est pas exposée par l'API (`ALLOWED_CMDS` de
+`server/web/app.py` ne contient pas `ota`) et aucun hôte HTTPS ne distribue le binaire. Aucune mise
+à jour n'a été téléchargée ni installée à ce jour.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`) | OK | table dual OTA prise en compte ; binaire 1 588 336 o, 50 % de la partition 3 Mo libres |
+| Contrôle de la table | OK | `partition_table.bin` généré avec `ota_0`/`ota_1`/`otadata` aux offsets de `partitions.csv` |
+| Recette, hôte HTTPS et exposition API | à exécuter | héberger le binaire, remplacer `OTA_URL_HOST`, exposer `ota` dans l'API, vérifier le refus des URL hors hôte ou en clair |
+| Recette, installation et rollback | à exécuter | `ota` avec une URL valide : ack, redémarrage, image confirmée après MQTT ; puis image volontairement cassée : retour automatique à l'image précédente |
+| Recette, comportement sans 4G au démarrage | à exécuter | image non confirmée, remplacement au redémarrage suivant, `nvs` et `phy_init` conservés |
+
+### recovery — diagnostic d'escalade 4G et back-off MQTT (2026-12-13, `c77dbf7`)
+
+Réglages conservés après l'abandon du tunnel NAT : tampons UART/DTE agrandis (`MODEM_UART_RX_BUF`
+8 192 o, `MODEM_UART_TX_BUF` et `MODEM_DTE_BUF` 4 096 o), écho LCP activé
+(`CONFIG_LWIP_LCP_ECHOINTERVAL` = 20 s × `CONFIG_LWIP_LCP_MAXECHOFAILS` = 4, soit 80 s avant
+de considérer la liaison morte) et escalade `recovery.c` : premier essai après `RECOVERY_FIRST_DELAY_S`
+= 30 s sans IP, puis relances CMUX + PPP à délai croissant (10, 20, 40, 80, 160 s, plafond
+`RECOVERY_BACKOFF_MAX_S` = 300 s), attente d'enregistrement 10 s, redémarrage matériel du modem
+après 2 échecs SIM ou 3 échecs PPP (`RECOVERY_MAX_SIM_FAILS`, `RECOVERY_MAX_PPP_FAILS`), au plus
+2 cycles sans effet avant `esp_restart()`. Les branches d'escalade (SIM pas prête, modem muet,
+PPP bloqué, relance CMUX + PPP) produisent une ligne `diag …` (sans IP, essai, relances, CSQ,
+enregistrement, RAM). Côté MQTT, l'échec de transport espace les tentatives
+10 s → 30 s → 60 s et revient à 10 s dès une connexion réussie.
+
+Mesures déjà consignées, antérieures à ce commit et non rejouées depuis : IP en 2 500 ms (F3),
+IP de retour après 65 s et un essai, puis 107 s et deux essais (F4), RAM interne minimum
+inchangée pendant la récupération (F4).
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build release (`-Werror`) | OK | `components/cellular/recovery.c` et `components/cloud/mqtt.c` compilés sans avertissement |
+| Recette, ligne `diag` sur perte d'IP | à exécuter | ligne WARN avec sans IP, essai, relances, CSQ, enregistrement et RAM ; une seule ligne par décision |
+| Recette, escalade PPP bloqué | à exécuter | blocage provoqué : relances à 30 s puis délais croissants, redémarrage matériel après 3 échecs, IP rendue |
+| Recette, back-off MQTT pendant une panne | à exécuter | tentatives espacées 10/30/60 s pendant la coupure, retour à 10 s et `online` dès le retour de l'IP |
+| Recette, écho LCP 80 s | à exécuter | coupure silencieuse de la liaison : détection au terme des 4 échecs d'écho, sans redémarrage de l'ESP32 |
+
+### ui-tabs — découpage de la vue Commandes (2026-12-13 et 2026-12-14, `42b49de`, `08f745b`, `352e654`)
+
+La vue `views/commands.js` est découpée en un contexte commun (`views/commands/shared.js`) et sept
+modules montés à la demande (`views/commands/tabs/` : `pilotage`, `captures`, `evil`, `journal`,
+`wps`, `lan`, `ble`). Les onglets `wps` et `lan`, d'abord réduits à un squelette, reçoivent leur
+contenu dédié :
+paramètres AP WPS (version, état, registrar, Device Password ID, Config Methods, fabricant, modèle,
+verrouillage) et inventaire LAN (hôtes, ports ouverts, statut d'isolation). Le style des onglets est
+ajouté dans `style.css`. Aucun changement firmware ; les commandes et les routes API sont
+inchangées.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| `node --check` | OK | `views/commands.js`, `views/commands/shared.js` et les sept modules d'onglet |
+| Build release (`-Werror`) | OK | vue web seule, aucun changement firmware |
+| Recette, non-régression des onglets | à exécuter | chaque onglet s'ouvre, les commandes (`config`, `status`, `pmkid`, `handshake`, `evil`, `wps`, `lan`) restent joignables et les identifiants de champs utilisés par les autres vues sont inchangés |
+| Recette, rendu WPS et LAN | à exécuter | tableau WPS et tableau LAN affichés à partir d'un ack réel, valeurs absentes rendues sans erreur |
+
