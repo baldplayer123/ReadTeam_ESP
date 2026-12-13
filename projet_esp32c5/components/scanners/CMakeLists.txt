@@ -1,4 +1,4 @@
-idf_component_register(SRCS "wifi_scan.c" "ble_scan.c" "ble_adv.c"
+idf_component_register(SRCS "wifi_scan.c" "ble_scan.c" "ble_adv.c" "ble_match.c"
                        INCLUDE_DIRS "include"
                        REQUIRES core
                        PRIV_REQUIRES esp_wifi esp_netif esp_timer bt)

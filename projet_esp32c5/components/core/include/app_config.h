@@ -121,6 +121,38 @@
 #define BLE_MS_MAX           20000
 #define BLE_CODED            1          // 1 = ajoute le PHY Coded (longue portee)
 
+// --- détection passive des skimmers et des trackers connus (F9-11) ---
+// Uniquement les annonces déjà décodées : aucune émission, aucun paquet supplémentaire.
+// Un skimmer n'est jamais publié comme une certitude : la remontée dit « suspect ».
+#define BLE_ALERT_STRICT     1          // 1 = signatures fortes seules ; 0 = mode large (plus de rappels)
+#define BLE_ALERT_MSG_MAX    512        // taille maximale du message publié sur ecole/<id>/ext
+#define BLE_ALERT_NAME_MAX   16         // longueur utile du nom recopié dans un exemple
+#define BLE_ALERT_EXAMPLES   3          // appareils cités dans le résumé publié
+#define BLE_ALERT_SEEN       16         // appareils mémorisés pour n'être comptés qu'une fois
+#define BLE_ALERT_NEAR_DBM   (-75)      // proximité exigée par le mode large (jamais suffisante seule)
+
+// Company ID remarquables (AD 0xFF).
+#define BLE_ALERT_CID_APPLE  0x004C     // Apple : réseau Find My (AirTag et accessoires)
+#define BLE_ALERT_CID_GENERIC 0x02E5    // modules génériques (Espressif) : profil de skimmer du mode large
+
+// UUID16 de service remarquables (AD 0x02/0x03/0x16).
+#define BLE_ALERT_UUID_FINDMY   0xFD6F  // accessoire Find My / notification d'exposition
+#define BLE_ALERT_UUID_TILE     0xFEEC  // Tile
+#define BLE_ALERT_UUID_TILE_V1  0xFE9F  // Tile (génération précédente)
+#define BLE_ALERT_UUID_SMARTTAG 0xFD5A  // Samsung Galaxy SmartTag
+#define BLE_ALERT_UUID_TRACKR   0xFEA4  // TrackR
+#define BLE_ALERT_UUID_HID      0x1812  // HID over GATT (repli du mode large)
+
+// Apparences HID (AD 0x19) : 0x03C0 générique, 0x03C1 clavier, 0x03C2 souris, 0x03C4 manette.
+#define BLE_ALERT_APP_HID_MIN  0x03C0
+#define BLE_ALERT_APP_HID_MAX  0x03C4
+
+// Noms d'usine des modules série-BLE génériques que l'on retrouve derrière un skimmer de lecteur
+// de cartes. Comparaison insensible à la casse, sur un fragment du nom annoncé.
+#define BLE_ALERT_NAMES_SKIMMER "HC-05", "HC-06", "HMSoft", "JDY-", "BT04", "CC41", "AT-09", "MLT-BT05"
+// Noms de trackers connus : repli du mode large quand l'UUID propriétaire manque.
+#define BLE_ALERT_NAMES_TRACKER "Tile", "TrackR", "SmartTag", "Chipolo", "AirTag"
+
 // --- écoute passive (F8, F9, F13) ---
 #define SCAN_PASSIVE_ONLY    0          // défaut ; 1 = aucune émission : Wi-Fi et BLE passifs
 

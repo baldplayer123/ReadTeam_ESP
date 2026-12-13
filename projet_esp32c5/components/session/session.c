@@ -206,6 +206,7 @@ static void run_session(void)
     if (cfg.ble_ms > 0) {                                       // F13 : 0 = pas de scan BLE
         s->ble_count = (int16_t)ble_scan_run(s->ble, BLE_MAX, cfg.ble_ms, t0, cfg.passive_only,
                                              &s->ble_ignored);
+        cloud_publish_ble_alerts();                             // F9-11 : résumé, une fois par session
     }
     esp_task_wdt_reset();
     gps_read(&s->fix[2], 0);

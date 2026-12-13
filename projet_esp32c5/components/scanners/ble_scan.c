@@ -81,6 +81,9 @@ static int on_gap(struct ble_gap_event *e, void *arg)
         if (d->data_status == BLE_GAP_EXT_ADV_DATA_STATUS_COMPLETE && d->length_data > 0 && d->data != NULL) {
             ble_adv_parse(o, d->data, d->length_data);
         }
+        // F9-11 : l'appareil vient d'être retenu et décodé, on le classe (skimmer, tracker, HID).
+        // Aucune émission, aucun accès à la table : le résumé de session vit dans ble_match.c.
+        ble_match_observe(o);
     } else if (e->type == BLE_GAP_EVENT_DISC_COMPLETE) {
         xSemaphoreGive(s_done);
     }
@@ -105,6 +108,9 @@ esp_err_t ble_scan_init(void)
     }
     s_ready = true;
     ESP_LOGI(TAG, "prêt (1M%s, observateur seul)", BLE_CODED ? " + Coded" : "");
+#if CONFIG_APP_SELFTEST
+    ble_match_selftest();               // F9-11 : classifieur (annonces synthétiques, sans radio)
+#endif
     return ESP_OK;
 }
 
@@ -129,6 +135,7 @@ int ble_scan_run(ble_obs_t *out, int max, int duration_ms, int64_t t0_us, bool p
     s_ignored = 0;
     s_reports = 0;
     s_t0 = t0_us;
+    ble_match_reset();                  // F9-11 : le résumé d'alertes repart de zéro à chaque scan
     xSemaphoreTake(s_done, 0);          // jeton éventuel d'un scan précédent
 
     int64_t t = esp_timer_get_time();
@@ -146,8 +153,11 @@ int ble_scan_run(ble_obs_t *out, int max, int duration_ms, int64_t t0_us, bool p
         return -1;
     }
     *ignored = s_ignored;
-    ESP_LOGI(TAG, "scan %s : %d appareils, %" PRIu32 " rapports, %u rapports ignorés (table pleine), %lld ms",
-             passive ? "passif" : "actif", s_n, s_reports, s_ignored,
+    ble_alerts_t al;
+    ble_match_alerts(&al);
+    ESP_LOGI(TAG, "scan %s : %d appareils, %" PRIu32 " rapports, %u rapports ignorés (table pleine), "
+             "%u alerte(s) BLE, %lld ms",
+             passive ? "passif" : "actif", s_n, s_reports, s_ignored, al.suspects,
              (long long)((esp_timer_get_time() - t) / 1000));
     return s_n;
 }

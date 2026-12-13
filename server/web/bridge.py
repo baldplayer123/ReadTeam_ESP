@@ -53,7 +53,7 @@ def _on_connect(client, userdata, flags, reason_code, properties):
     connected = not reason_code.is_failure
     if connected:
         log.info("connecté au broker")
-        for t in ("status", "wigle", "sessions", "ack"):
+        for t in ("status", "wigle", "sessions", "ack", "ext"):
             client.subscribe(f"{PREFIX}/+/{t}", qos=1)
         publish({"type": "broker", "connected": True})
     else:

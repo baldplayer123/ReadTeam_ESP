@@ -9,6 +9,7 @@
 #include "diag.h"
 #include "cloud.h"
 #include "cloud_priv.h"
+#include "scanners.h"
 
 // G-08 / F11-06 : broker vérifié par la CA locale (components/cloud/certs/ca.crt), embarquée dans
 // l'image par EMBED_TXTFILES (certs/ca.crt, générée par server/setup.sh, jamais versionnée).
@@ -139,6 +140,69 @@ esp_err_t cloud_publish_ack_json(const char *body)
     }
     int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ack"), body, (int)strlen(body), 1, 0);
     return mid < 0 ? ESP_FAIL : ESP_OK;
+}
+
+static void fmt_mac(char *b, size_t n, const uint8_t addr[6])
+{
+    snprintf(b, n, "%02x:%02x:%02x:%02x:%02x:%02x", (unsigned)addr[0], (unsigned)addr[1],
+             (unsigned)addr[2], (unsigned)addr[3], (unsigned)addr[4], (unsigned)addr[5]);
+}
+
+esp_err_t cloud_publish_ble_alerts(void)
+{
+    if (g_mqtt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ble_alerts_t a;
+    ble_match_alerts(&a);
+    if (a.suspects == 0) {
+        return ESP_OK;                      // aucune signature connue : rien à publier
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(o, "cmd", "ble_alerts");
+    cJSON_AddStringToObject(o, "mode", BLE_ALERT_STRICT ? "strict" : "large");
+    cJSON_AddBoolToObject(o, "certain", false);        // un skimmer reste une hypothèse
+    cJSON_AddNumberToObject(o, "suspects", a.suspects);
+    cJSON_AddNumberToObject(o, "skimmer", a.count[BLE_MATCH_SKIMMER]);
+    cJSON_AddNumberToObject(o, "airtag", a.count[BLE_MATCH_AIR_TAG]);
+    cJSON_AddNumberToObject(o, "tag", a.count[BLE_MATCH_SMART_TAG]);
+    cJSON_AddNumberToObject(o, "hid", a.count[BLE_MATCH_HID]);
+    cJSON *ex = cJSON_AddArrayToObject(o, "ex");
+    for (uint8_t i = 0; ex != NULL && i < a.n_examples; i++) {
+        cJSON *e = cJSON_CreateObject();
+        if (e == NULL) {
+            break;
+        }
+        char mac[18];
+        fmt_mac(mac, sizeof mac, a.ex[i].addr);
+        cJSON_AddStringToObject(e, "k", ble_match_str(a.ex[i].kind));
+        cJSON_AddStringToObject(e, "addr", mac);
+        cJSON_AddNumberToObject(e, "rssi", a.ex[i].rssi);
+        cJSON_AddStringToObject(e, "name", a.ex[i].name);
+        cJSON_AddItemToArray(ex, e);
+    }
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (body == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t len = strlen(body);
+    if (len > BLE_ALERT_MSG_MAX) {                     // message borné : on préfère ne rien dire
+        ESP_LOGW(TAG, "alertes BLE non publiées : %u o > %d", (unsigned)len, BLE_ALERT_MSG_MAX);
+        cJSON_free(body);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ext"), body, (int)len, 1, 0);
+    cJSON_free(body);
+    if (mid < 0) {
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "alertes BLE : %u appareil(s) classé(s) (%s), %u o sur ext", a.suspects,
+             BLE_ALERT_STRICT ? "strict" : "large", (unsigned)len);
+    return ESP_OK;
 }
 
 esp_err_t cloud_publish_pmkid(const uint8_t bssid[6], const char *ssid, const char *hc22000,

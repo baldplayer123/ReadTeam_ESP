@@ -68,3 +68,9 @@ esp_err_t cloud_publish_handshake(const char *bssid, const char *ssid, const cha
 // --- Inventaire LAN (F15) : publie tel quel un objet JSON déjà formé sur ecole/<id>/ack ---
 // Réservé aux résumés compacts (aucun trafic brut) : le format reste à la charge de l'appelant.
 esp_err_t cloud_publish_ack_json(const char *body);
+
+// --- Alertes BLE (F9-11) : publie le résumé de session sur ecole/<id>/ext ---
+// Lit le résumé rempli par le scan BLE (ble_match_alerts) : compteurs par classification et
+// quelques exemples. Rien à signaler : aucune publication (ESP_OK). Le message reste borné à
+// BLE_ALERT_MSG_MAX octets. Aucune écriture NVS/Flash : appelable depuis scan_task.
+esp_err_t cloud_publish_ble_alerts(void);
