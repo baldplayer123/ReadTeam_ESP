@@ -98,6 +98,18 @@ def new_cmd(device, payload, auto=False):
         return cur.lastrowid
 
 
+def _clear_radio_state(device):
+    """Retire « radio » de l'état du module après la fin d'un travail."""
+    row = _db.execute("SELECT state FROM devices WHERE id = ?", (device,)).fetchone()
+    if row is not None and row["state"]:
+        try:
+            st = json.loads(row["state"])
+        except ValueError:
+            return
+        if st.pop("radio", None) is not None:
+            _db.execute("UPDATE devices SET state = ? WHERE id = ?", (json.dumps(st), device))
+
+
 def add_ack(device, payload):
     now = time.time()
     rid = payload.get("rid") if isinstance(payload, dict) else None
@@ -107,16 +119,10 @@ def add_ack(device, payload):
                           (device, rid if isinstance(rid, int) else None, json.dumps(payload), now))
         if isinstance(payload, dict) and payload.get("cmd") == "status" and payload.get("ok"):
             _db.execute("UPDATE devices SET state = ?, state_at = ? WHERE id = ?", (json.dumps(payload), now, device))
-        elif isinstance(payload, dict) and payload.get("cmd") == "job":
-            # fin d'un travail : la fiche module ne doit plus afficher "radio": "evil"
-            row = _db.execute("SELECT state FROM devices WHERE id = ?", (device,)).fetchone()
-            if row is not None and row["state"]:
-                try:
-                    st = json.loads(row["state"])
-                    st.pop("radio", None)
-                    _db.execute("UPDATE devices SET state = ? WHERE id = ?", (json.dumps(st), device))
-                except ValueError:
-                    pass
+        elif isinstance(payload, dict) and payload.get("cmd") in ("job", "pmkid", "handshake"):
+            # Fin d'un travail : la fiche module ne doit plus afficher "radio": "evil".
+            # L'ack pmkid (ou handshake) arrive juste avant l'ack de fin et peut rester le dernier reçu.
+            _clear_radio_state(device)
         return cur.lastrowid
 
 

@@ -15,6 +15,12 @@ esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s, bool nat);
 // `bssid` au format aa:bb:cc:dd:ee:ff ; `dur_s` borné à DEAUTH_MAX_S.
 esp_err_t job_submit_deauth(const char *bssid, const char *client, uint32_t channel, uint32_t dur_s);
 
+// PMKID (lab) : association WPA2 avec un mot de passe factice puis lecture du PMKID dans
+// l'EAPOL M1 (canal de l'AP, mode promiscuous filtré sur le BSSID). Le résultat
+// (ligne Hashcat 22000) est publié sur ecole/<id>/ack avec cmd:pmkid.
+// `bssid` au format aa:bb:cc:dd:ee:ff ; `ssid` en clair ; `timeout_s` borné à PMKID_TIMEOUT_MAX_S.
+esp_err_t job_submit_pmkid(const char *bssid, const char *ssid, uint32_t channel, uint32_t timeout_s);
+
 // Handshake (lab) : capture d'une paire WPA2 M1+M2 sur le canal du BSSID ciblé (rafales de deauth,
 // écoute promiscuous) et publication du résultat au format Hashcat 22000 (« WPA*02*… ») sur ack.
 // `ssid` (1 à 32 octets) et `bssid` au format aa:bb:cc:dd:ee:ff ; `timeout_s` borné à HANDSHAKE_MAX_S.

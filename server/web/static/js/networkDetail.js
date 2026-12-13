@@ -48,6 +48,7 @@ export async function showNetwork(mac, type, ctx) {
       <div class="row">
         ${net.lat != null ? `<button class="btn sm" id="focus-map">Centrer sur la carte</button>` : ""}
         ${isWifi ? `<button class="btn danger sm" id="deauth-target">Deauth (lab)</button>` : ""}
+        ${isWifi ? `<button class="btn danger sm" id="pmkid-target">PMKID (lab)</button>` : ""}
         ${isWifi && net.ssid ? `<button class="btn danger sm" id="handshake-target">Handshake (lab)</button>` : ""}
       </div>
       <div class="hr"></div>
@@ -86,6 +87,31 @@ export async function showNetwork(mac, type, ctx) {
         });
       } catch (e) {
         toast({ title: "Deauth refusé", sub: e.message, kind: "bad" });
+      }
+    });
+    document.getElementById("pmkid-target")?.addEventListener("click", async () => {
+      if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
+      if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
+      if (!net.ssid) return toast({ title: "SSID masqué", sub: "La capture PMKID exige le SSID en clair.", kind: "warn" });
+      if (!confirm(`Tenter une capture PMKID sur « ${net.ssid} » (canal ${net.channel}) ? (lab uniquement)`)) return;
+      try {
+        const { rid } = await sendCommand(state.deviceId, "pmkid", {
+          bssid: net.mac, ssid: net.ssid, ch: net.channel, dur: 15,
+        });
+        closeDrawer();
+        openJobConsole({
+          job: "pmkid",
+          title: `PMKID — ${net.ssid}`,
+          subtitle: "Capture PMKID (EAPOL M1) · usage laboratoire",
+          device: state.deviceId,
+          rid,
+          fields: [
+            ["BSSID", net.mac], ["SSID", net.ssid], ["Canal", String(net.channel)],
+            ["Écoute", "15 s"], ["Module", state.deviceId],
+          ],
+        });
+      } catch (e) {
+        toast({ title: "PMKID refusé", sub: e.message, kind: "bad" });
       }
     });
     document.getElementById("handshake-target")?.addEventListener("click", async () => {

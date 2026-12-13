@@ -797,6 +797,23 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         }
         return e;
     }
+    if (strcmp(cmd, "pmkid") == 0) {                      // lab uniquement
+        const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
+        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
+        const cJSON *ch = cJSON_GetObjectItemCaseSensitive(req, "ch");
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
+        if (!cJSON_IsString(bssid) || bssid->valuestring == NULL ||
+            !cJSON_IsString(ssid) || ssid->valuestring == NULL) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        uint32_t channel = (cJSON_IsNumber(ch) && ch->valuedouble > 0) ? (uint32_t)ch->valuedouble : 0;
+        uint32_t timeout_s = (cJSON_IsNumber(d) && d->valuedouble > 0) ? (uint32_t)d->valuedouble : 0;
+        esp_err_t e = job_submit_pmkid(bssid->valuestring, ssid->valuestring, channel, timeout_s);
+        if (e == ESP_OK) {
+            cJSON_AddStringToObject(rep, "state", "pending");
+        }
+        return e;
+    }
     if (strcmp(cmd, "handshake") == 0) {                  // lab uniquement
         const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");

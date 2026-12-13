@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stdio.h>      // snprintf (MAC du PMKID)
 #include <string.h>     // strerror
 #include "esp_check.h"
 #include "esp_log.h"
@@ -83,6 +84,35 @@ esp_err_t cloud_publish_capture(const char *ssid, const char *user, const char *
     cJSON_AddStringToObject(o, "ssid", ssid != NULL ? ssid : "");
     cJSON_AddStringToObject(o, "user", user != NULL ? user : "");
     cJSON_AddStringToObject(o, "pass", pass != NULL ? pass : "");
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (body == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    int mid = esp_mqtt_client_publish(g_mqtt, TOPIC("ack"), body, (int)strlen(body), 1, 0);
+    cJSON_free(body);
+    return mid < 0 ? ESP_FAIL : ESP_OK;
+}
+
+esp_err_t cloud_publish_pmkid(const uint8_t bssid[6], const char *ssid, const char *hc22000,
+                              bool found)
+{
+    if (g_mqtt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char mac[18];                       // "aa:bb:cc:dd:ee:ff" + NUL
+    snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x",
+             (unsigned)bssid[0], (unsigned)bssid[1], (unsigned)bssid[2],
+             (unsigned)bssid[3], (unsigned)bssid[4], (unsigned)bssid[5]);
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(o, "cmd", "pmkid");
+    cJSON_AddBoolToObject(o, "ok", found);
+    cJSON_AddStringToObject(o, "bssid", mac);
+    cJSON_AddStringToObject(o, "ssid", ssid != NULL ? ssid : "");
+    cJSON_AddStringToObject(o, "hc22000", hc22000 != NULL ? hc22000 : "");
     char *body = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
     if (body == NULL) {

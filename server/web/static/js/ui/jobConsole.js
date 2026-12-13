@@ -150,6 +150,17 @@ function onAck(a) {
     log(`Identifiants capturés — ${p.user} / ${p.pass}`, "bad");
     return;
   }
+  if (p.cmd === "pmkid" && cur.job === "pmkid") {
+    const cible = p.ssid || p.bssid || "cible";
+    if (p.ok && p.hc22000) {
+      log(`PMKID capturé — ${cible}`, "ok");
+      log(p.hc22000);      // ligne Hashcat 22000, recopiable telle quelle
+      setState("ok", "capturé");
+    } else {
+      log(`Aucun PMKID reçu de ${cible} (AP sans KDE PMKID ou hors portée)`, "warn");
+    }
+    return;
+  }
   if (p.cmd === "handshake") {
     if (!p.hash) {
       log("Handshake non capturé (aucune paire M1+M2)", "warn");

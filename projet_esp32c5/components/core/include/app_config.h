@@ -141,6 +141,14 @@
 #define HANDSHAKE_HASH_MAX    768        // ligne WPA*02* complète (711 octets utiles)
 
 #define MAINT_TIMEOUT_S      600
+
+// --- travail pmkid (lab) ---
+#define PMKID_TIMEOUT_S      15         // fenêtre d'écoute de l'EAPOL M1 après l'association
+#define PMKID_TIMEOUT_MAX_S  60         // durée maximale d'un travail pmkid
+#define PMKID_POLL_MS        100        // pas d'attente du drapeau de capture
+#define PMKID_FAKE_PASS      "pmkid-lab-only"   // mot de passe factice (jamais vérifié dans M1)
+#define PMKID_LEN            16         // PMKID : KDE constructeur OUI 00:0F:AC type 4
+#define PMKID_HC22000_LEN    160        // ligne Hashcat 22000 « WPA*01*… »
 #define CLOUD_TASK_STACK     4096
 #define CLOUD_TASK_PRIO      3
 

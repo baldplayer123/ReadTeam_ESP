@@ -13,6 +13,7 @@
 #include "radio.h"
 #include "jobs.h"
 #include "portal.h"
+#include "eapol.h"
 #include "cloud.h"
 #include "app_config.h"
 
@@ -211,6 +212,33 @@ static esp_err_t job_deauth(void *arg)
                  first_err != ESP_OK ? esp_err_to_name(first_err) : "");
     }
     return ret;
+}
+
+/* -------------------------------- PMKID -------------------------------- */
+
+struct pmkid_arg {
+    uint8_t bssid[6];
+    uint8_t channel;
+    uint32_t timeout_s;
+    char ssid[33];
+};
+
+_Static_assert(sizeof(struct pmkid_arg) <= RADIO_JOB_ARG_MAX, "paramètres pmkid trop grands pour la file");
+
+static esp_err_t job_pmkid(void *arg)
+{
+    const struct pmkid_arg *a = (const struct pmkid_arg *)arg;
+    char line[PMKID_HC22000_LEN];
+    esp_err_t e = eapol_pmkid_capture(a->bssid, a->ssid, a->channel, a->timeout_s, line, sizeof line);
+    const bool found = (e == ESP_OK);
+    esp_err_t pub = cloud_publish_pmkid(a->bssid, a->ssid, found ? line : "", found);
+    if (pub != ESP_OK) {
+        ESP_LOGW(TAG, "PMKID : publication de l'ack impossible (%s)", esp_err_to_name(pub));
+    }
+    if (found) {
+        ESP_LOGI(TAG, "PMKID : %s", line);   // ligne recopiable à la main depuis le moniteur
+    }
+    return e;
 }
 
 /* ----------------------------- Handshake ------------------------------ */
@@ -690,6 +718,40 @@ esp_err_t job_submit_deauth(const char *bssid, const char *client, uint32_t chan
         .arg = &arg,
         .arg_size = sizeof arg,
         .max_s = dur_s + 2,
+    };
+    return radio_submit(&job);
+}
+
+esp_err_t job_submit_pmkid(const char *bssid, const char *ssid, uint32_t channel, uint32_t timeout_s)
+{
+    uint8_t mac[6];
+    if (!parse_mac(bssid, mac)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (channel < WIFI_CHANNEL_MIN || channel > WIFI_CHANNEL_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (timeout_s == 0) {
+        timeout_s = PMKID_TIMEOUT_S;
+    }
+    if (timeout_s > PMKID_TIMEOUT_MAX_S) {
+        timeout_s = PMKID_TIMEOUT_MAX_S;
+    }
+    struct pmkid_arg arg = { 0 };
+    memcpy(arg.bssid, mac, 6);
+    strlcpy(arg.ssid, ssid, sizeof arg.ssid);
+    arg.channel = (uint8_t)channel;
+    arg.timeout_s = timeout_s;
+    const radio_job_t job = {
+        .name = "pmkid",
+        .needs = WIFI_MODE_STA,
+        .run = job_pmkid,
+        .arg = &arg,
+        .arg_size = sizeof arg,
+        .max_s = timeout_s + 5,          // marge pour l'association et le nettoyage
     };
     return radio_submit(&job);
 }
