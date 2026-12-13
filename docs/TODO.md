@@ -77,3 +77,8 @@ Pistes de durcissement et d'extension identifiées pour la suite du projet :
     modèle, verrouillage WPS) sans perturbation radio.
   - **Détection passive BLE** : identification de trackers (AirTag, SmartTag, Tile) et de profils
     BLE connus en mode observateur pur.
+- **Inventaire LAN local depuis le mode STA (vérification de segmentation)** :
+  après obtention du bail DHCP sur un réseau Wi-Fi (tout en gardant `PPP_DEF` comme route C2),
+  exécuter localement en Wi-Fi une découverte ARP bornée (`/24`) + sondage TCP non-bloquant sur
+  quelques ports usuels pour vérifier l'isolation client/passerelle et ne remonter qu'un résumé
+  JSON (~2–5 Ko) sur MQTT, sans saturer le lien UART 115 200 bauds.
