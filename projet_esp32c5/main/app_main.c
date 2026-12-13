@@ -800,13 +800,20 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
     if (strcmp(cmd, "evil") == 0) {
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
         const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
+        const cJSON *nat = cJSON_GetObjectItemCaseSensitive(req, "nat");
         uint32_t dur = (cJSON_IsNumber(d) && d->valuedouble > 0) ? (uint32_t)d->valuedouble : 0;
         if (!cJSON_IsString(ssid) || ssid->valuestring == NULL) {
             return ESP_ERR_INVALID_ARG;
         }
-        esp_err_t e = job_submit_evil(ssid->valuestring, dur);
+        // nat : booléen strict, absent = false (tunnel NAPT 4G, lab uniquement)
+        if (nat != NULL && !cJSON_IsBool(nat)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        bool nat_on = cJSON_IsTrue(nat);
+        esp_err_t e = job_submit_evil(ssid->valuestring, dur, nat_on);
         if (e == ESP_OK) {
             cJSON_AddStringToObject(rep, "state", "pending");
+            cJSON_AddBoolToObject(rep, "nat", nat_on);
         }
         return e;
     }

@@ -6,6 +6,7 @@
 #include "cJSON.h"
 #include "esp_wifi.h"
 #include "esp_http_server.h"
+#include "esp_netif.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -19,6 +20,8 @@
 
 // F15 : portail de configuration (SoftAP WPA2 + DNS captif + HTTP) et relais des commandes
 // vers le broker MQTT. Sert uniquement à administrer le module : le scan est suspendu.
+// Option « nat » (lab) : le SoftAP devient une passerelle vers la 4G (NAPT lwIP), voir
+// portal_nat_start() en fin de fichier.
 
 static const char *TAG = "portal";
 
@@ -96,7 +99,7 @@ static int dns_reply(uint8_t *p, int n, int cap)
     a[4] = 0x00; a[5] = 0x01;                      // classe IN
     a[6] = 0x00; a[7] = 0x00; a[8] = 0x00; a[9] = 60;
     a[10] = 0x00; a[11] = 0x04;                    // longueur 4
-    a[12] = 192; a[13] = 168; a[14] = 4; a[15] = 1;
+    a[12] = 192; a[13] = 168; a[14] = 4; a[15] = 1; // = PORTAL_AP_IP_ADDR
     return n + 16;
 }
 
@@ -300,7 +303,7 @@ static esp_err_t h_redirect(httpd_req_t *r)
     touch();
     radio_touch(MAINT_TIMEOUT_S);
     httpd_resp_set_status(r, "302 Found");
-    httpd_resp_set_hdr(r, "Location", "http://192.168.4.1/");
+    httpd_resp_set_hdr(r, "Location", "http://" PORTAL_AP_IP_ADDR "/");
     httpd_resp_send(r, NULL, 0);
     return ESP_OK;
 }
@@ -336,4 +339,119 @@ void portal_http_stop(void)
         httpd_stop(s_http);
         s_http = NULL;
     }
+}
+
+/* ---------------------------- Tunnel NAPT 4G --------------------------- */
+
+// F15 (lab) : passerelle SoftAP -> 4G. L'arbitre a déjà appliqué WIFI_MODE_APSTA ; on active le
+// NAPT lwIP sur le netif AP, on garde PPP comme route par défaut et le DHCP du SoftAP annonce un
+// DNS amont joignable par le tunnel (celui de PPP, sinon PORTAL_NAT_DNS_FALLBACK). Le DNS captif
+// reste en secondaire : tunnel indisponible, la page de connexion revient.
+
+static bool s_nat_on;
+
+static esp_err_t ap_dns_set(esp_netif_t *ap, esp_netif_dns_type_t type, const esp_ip4_addr_t *addr)
+{
+    esp_netif_dns_info_t d = { 0 };
+    d.ip.type = ESP_IPADDR_TYPE_V4;
+    d.ip.u_addr.ip4 = *addr;
+    return esp_netif_set_dns_info(ap, type, &d);
+}
+
+// Option 6 du serveur DHCP : OFFER_DNS. À 0, lwIP annonce l'IP du SoftAP (DNS captif).
+static esp_err_t ap_dns_offer(esp_netif_t *ap, bool enable)
+{
+    uint8_t on = enable ? 1 : 0;
+    return esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &on, sizeof on);
+}
+
+static bool upstream_dns(esp_ip4_addr_t *out, bool *from_ppp)
+{
+    esp_netif_t *ppp = esp_netif_get_handle_from_ifkey("PPP_DEF");
+    esp_netif_dns_info_t d = { 0 };
+    *from_ppp = false;
+    if (ppp != NULL && esp_netif_get_dns_info(ppp, ESP_NETIF_DNS_MAIN, &d) == ESP_OK &&
+        d.ip.type == ESP_IPADDR_TYPE_V4 && d.ip.u_addr.ip4.addr != 0) {
+        *out = d.ip.u_addr.ip4;
+        *from_ppp = true;
+        return true;
+    }
+    return esp_netif_str_to_ip4(PORTAL_NAT_DNS_FALLBACK, out) == ESP_OK;
+}
+
+esp_err_t portal_nat_start(void)
+{
+    if (s_nat_on) {
+        return ESP_OK;
+    }
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap == NULL) {
+        ESP_LOGE(TAG, "tunnel NAT : netif AP absent");
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_netif_ip_info_t ip = { 0 };
+    esp_err_t e = esp_netif_get_ip_info(ap, &ip);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "tunnel NAT : adresse du SoftAP illisible (%s)", esp_err_to_name(e));
+        return e;
+    }
+    if (ip.ip.addr == 0) {
+        ESP_LOGE(TAG, "tunnel NAT : SoftAP sans adresse");
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_ip4_addr_t up = { 0 };
+    bool from_ppp = false;
+    if (!upstream_dns(&up, &from_ppp)) {
+        ESP_LOGE(TAG, "tunnel NAT : aucun DNS amont");
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_ip4_addr_t captive = { .addr = ip.ip.addr };
+    esp_netif_t *ppp = esp_netif_get_handle_from_ifkey("PPP_DEF");
+    if (ppp != NULL) {
+        esp_netif_set_default_netif(ppp);        // la 4G reste la route : le SoftAP ne doit pas la prendre
+    }
+    if (!from_ppp) {
+        ESP_LOGW(TAG, "tunnel NAT : DNS de PPP inconnu, amont %s", PORTAL_NAT_DNS_FALLBACK);
+    }
+    e = esp_netif_napt_enable(ap);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "tunnel NAT indisponible : %s", esp_err_to_name(e));
+        return e;
+    }
+    s_nat_on = true;                             // à partir d'ici, portal_nat_stop() défait tout
+    e = ap_dns_set(ap, ESP_NETIF_DNS_MAIN, &up);
+    if (e == ESP_OK) {
+        e = ap_dns_set(ap, ESP_NETIF_DNS_BACKUP, &captive);
+    }
+    if (e == ESP_OK) {
+        e = ap_dns_offer(ap, true);
+    }
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "tunnel NAT : option DNS du DHCP refusée (%s)", esp_err_to_name(e));
+        portal_nat_stop();
+        return e;
+    }
+    ESP_LOGW(TAG, "tunnel NAPT actif : clients du SoftAP -> 4G, DNS amont " IPSTR " (captif " IPSTR ")",
+             IP2STR(&up), IP2STR(&captive));
+    return ESP_OK;
+}
+
+void portal_nat_stop(void)
+{
+    if (!s_nat_on) {
+        return;
+    }
+    s_nat_on = false;
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap == NULL) {
+        return;
+    }
+    esp_netif_ip_info_t ip = { 0 };
+    if (esp_netif_get_ip_info(ap, &ip) == ESP_OK && ip.ip.addr != 0) {
+        const esp_ip4_addr_t captive = { .addr = ip.ip.addr };
+        (void)ap_dns_set(ap, ESP_NETIF_DNS_MAIN, &captive);   // retour au DNS captif seul
+    }
+    (void)ap_dns_offer(ap, false);               // option 6 : défaut lwIP (IP du SoftAP)
+    (void)esp_netif_napt_disable(ap);            // libère la table NAPT (~16 Ko en PSRAM)
+    ESP_LOGI(TAG, "tunnel NAPT fermé");
 }

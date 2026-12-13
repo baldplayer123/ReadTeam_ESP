@@ -185,6 +185,7 @@ class Command(BaseModel):
     bssid: str | None = None
     sta: str | None = None
     ch: int | None = None
+    nat: bool | None = None
     pass_: str | None = Field(default=None, alias="pass")
     model_config = ConfigDict(populate_by_name=True)
 
@@ -224,6 +225,8 @@ def command(c: Command):
         if not c.ssid or not (1 <= len(c.ssid) <= 32):
             raise HTTPException(400, "SSID cible requis (1–32 caractères)")
         payload["ssid"] = c.ssid
+        # Tunnel NAT 4G (lab) : le module active le NAPT SoftAP -> PPP pendant le travail.
+        payload["nat"] = bool(c.nat)
     elif c.cmd == "sta":
         if not c.ssid or not (1 <= len(c.ssid) <= 32):
             raise HTTPException(400, "SSID requis (1–32 caractères)")

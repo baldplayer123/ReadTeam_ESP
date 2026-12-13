@@ -112,6 +112,8 @@
 #define AP_SSID              "esp32c5-cfg"   // SoftAP OUVERT (portail captif, sans mot de passe)
 #define AP_CHANNEL           6
 #define AP_MAX_CONN          4
+#define PORTAL_AP_IP_ADDR    "192.168.4.1"   // adresse fixe du SoftAP (DHCP lwIP)
+#define PORTAL_NAT_DNS_FALLBACK "1.1.1.1"    // DNS amont du tunnel NAPT si PPP n'en annonce aucun
 #define PORTAL_DNS_STACK     3072       // tâche DNS captif, vit le temps du travail portal
 #define PORTAL_DNS_PORT      53         // DNS captif (toute requête -> 192.168.4.1)
 #define PORTAL_HTTP_STACK    4096       // pile du serveur HTTP du portail

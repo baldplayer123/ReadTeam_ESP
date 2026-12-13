@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -6,8 +7,9 @@
 // Chaque travail rend la radio au scan à son retour (l'arbitre force WIFI_MODE_STA).
 
 // Evil twin (lab) : SoftAP ouvert clonant le SSID fourni, page de connexion factice qui remonte
-// les identifiants soumis au C2. Durée dur_s (0 = MAINT_TIMEOUT_S).
-esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s);
+// les identifiants soumis au C2. Durée dur_s (0 = MAINT_TIMEOUT_S). Avec `nat`, le SoftAP sert
+// aussi de passerelle vers la 4G (NAPT lwIP + DNS amont annoncé par DHCP, lab uniquement).
+esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s, bool nat);
 
 // Deauth (lab) : rafales de désauthentification 802.11 vers le BSSID ciblé, sur son canal.
 // `bssid` au format aa:bb:cc:dd:ee:ff ; `dur_s` borné à DEAUTH_MAX_S.

