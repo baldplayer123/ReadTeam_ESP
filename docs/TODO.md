@@ -2,22 +2,69 @@
 
 ## Décisions
 
-- [x] **Fréquence des sessions (F10, à trancher plus tard selon le besoin).** Aujourd'hui : `SCAN_INTERVAL_S` = 300 s dans `app_config.h` (prévu pour un boîtier fixe) ; 60 s pendant le développement (`CONFIG_APP_SESSION_INTERVAL_S`). Pistes mesurées (F8, F9) :
-  - mode continu (intervalle 0) : une session ≈ 21 s (Wi-Fi 2 passes ≈ 10,4 s + BLE 10 s), soit un scan Wi-Fi tous les ≈ 30 m à pied, ≈ 120 m à vélo, ≈ 300 m en voiture à 50 km/h ;
-  - profil « véhicule » : 1 passe Wi-Fi (≈ 5 s ; la 2e n'apporte que ≈ 12 % de réseaux), BLE 5 s ou aucun, session ≈ 10 s ;
-  - réglages modifiables à distance par MQTT (F13) : intervalle (0 ou 60..3600 s), nombre de passes Wi-Fi (1..3), durée BLE (0 ou 3000..20000 ms) et écoute passive (Wi-Fi + BLE) — commande `config`, présets « Fixe 300 s », « Mobile continu » et « Furtif passif » dans l'onglet Commandes ; persistants en NVS (`cfg`), relus au démarrage.
+- [x] **Signature HMAC des commandes C2** : non retenu (apport jugé insuffisant, deux modes à
+      maintenir), branche `feat/p3-cmd-hmac` conservée pour référence, non fusionnée.
+- [ ] **Fréquence des sessions (F10).** Le défaut reste `SCAN_INTERVAL_S` = 300 s (`app_config.h`,
+      boîtier fixe). L'option de compilation `CONFIG_APP_SESSION_INTERVAL_S` vaut -1 par défaut et
+      peut être fixée à 0 (continu) ou 60..3600 s, 60 s pendant le développement. La commande
+      `config` permet déjà de l'ajuster à distance, sans recompiler (voir « Réglages de session »).
+      Pistes mesurées (F8, F9) :
+  - mode continu (intervalle 0) : une session ≈ 21 s (Wi-Fi 2 passes ≈ 10,4 s + BLE 10 s), soit un
+    scan Wi-Fi tous les ≈ 30 m à pied, ≈ 120 m à vélo, ≈ 300 m en voiture à 50 km/h ;
+  - profil « véhicule » : 1 passe Wi-Fi (≈ 5 s ; la 2e n'apporte que ≈ 12 % de réseaux), BLE 5 s ou
+    aucun, session ≈ 10 s.
   - Reste à vérifier : remplissage de la file hors ligne (F12) et volume de données 4G en continu.
+- [ ] **Durée d'inactivité du portail `evil`** (`MAINT_TIMEOUT_S`, 600 s) : à trancher selon l'usage
+      terrain.
+- [ ] **Stockage des captures** : décider si les identifiants du portail `evil` et les hashes
+      `WPA*02*` doivent être chiffrés ou bornés côté serveur avant un usage hors laboratoire ; ils
+      sont aujourd'hui stockés en clair en SQLite.
 
-## F15 — à faire
+## Implémenté, recette à exécuter
 
-- [ ] Build debug encore à faire (build release `-Werror` OK, voir le journal) puis tests F15-T1 à T9
-      et T11 à T13 (critères dans `docs/journal.md`), notamment T12 (copie privée des paramètres
-      FIFO) et T13 (annulation si le scan ne se gare pas).
-- [ ] Portail `evil` en **réseau ouvert** : conserver une durée bornée ; les commandes
-      `evil`/`deauth`/`pmkid`/`handshake`/`pause`/`resume`/`sta` restent réservées au C2 authentifié.
-- [ ] Trancher la durée d'inactivité du portail (`MAINT_TIMEOUT_S`, 600 s) selon l'usage terrain.
+Code fusionné dans `main` (commits du 2026-12-13 et du 2026-12-14) et compilé en `-Werror` : ce ne
+sont plus des perspectives. Aucun essai terrain n'est encore consigné pour ces fonctions ; les
+critères détaillés et les logs attendus sont dans `docs/journal.md` (« Fusions récentes »).
 
-### Captures WPA2 séparées : PMKID et Handshake
+### Réglages de session — commande `config`
+
+État : commande `config` exposée par l'API (`ALLOWED_CMDS` de `server/web/app.py`) ; bornes
+intervalle 0 ou 60..3600 s, 1..3 passes Wi-Fi, BLE 0 ou 3000..20000 ms, écoute passive Wi-Fi + BLE.
+Présets « Fixe 300 s », « Mobile continu » et « Furtif passif » dans l'onglet Commandes ; réglages
+persistés dans le namespace NVS `cfg` et relus au démarrage.
+
+- [ ] Rejouer `scan`, `interval` et `config` : ack attendu, réglages conservés après redémarrage,
+      valeurs hors bornes refusées par l'API.
+
+### Gestionnaire de radio (F15)
+
+État : `components/control/radio.c` sérialise les travaux en FIFO, avec copie privée des paramètres
+(`arg_size`, `RADIO_JOB_ARG_MAX`) ; `scan_task` doit se garer dans `SCAN_PARK_TIMEOUT_MS`
+(`SESSION_MAX_MS` + 5 s), sinon le travail est annulé avec `ESP_ERR_TIMEOUT` sans changement de mode.
+Le portail `evil` est un SoftAP ouvert (`WIFI_AUTH_OPEN`) qui se ferme après `MAINT_TIMEOUT_S`
+d'inactivité. Les commandes `evil`, `deauth`, `pmkid`, `handshake`, `pause`, `resume`, `sta` restent
+réservées au C2 authentifié (HTTP Basic, `WEB_PASSWORD`).
+
+- [ ] Build debug (`esp-build debug`) et release (`esp-build`) après les dernières fusions : zéro
+      avertissement, `CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y`.
+- [ ] F15-T1, F15-T2 (travail factice 5 s ×20) : `scan_task` se gare puis reprend, passes et
+      intervalle inchangés, radio revenue en STA.
+- [ ] F15-T3, T4, T6, T8 (`evil`) : SSID cloné visible, page captive, identifiants remontés sur
+      `ack` ; retour au scan ≈ `MAINT_TIMEOUT_S` après la dernière requête ; `pause` sérialisé en
+      FIFO ; un `evil` demandé pendant une session attend la fin de celle-ci.
+- [ ] F15-T5 (`sta`) : IP obtenue avec le bon mot de passe, échec propre avec un mauvais, 4G et
+      scan intacts dans les deux cas.
+- [ ] F15-T11 (`deauth`) : client de test déconnecté pendant les rafales, travail borné
+      (`DEAUTH_MAX_S`), ack `job deauth`, compteur d'erreurs TX relevé.
+- [ ] F15-T7 (20 cycles scan → travail → scan) : minimum de RAM stable à 2 Ko près.
+- [ ] F15-T9 : `grep -rn esp_wifi_set_mode components/ main/` ne renvoie que `radio.c` et
+      `scanners/wifi_scan.c` (initialisation avant l'arbitre) — seul écart assumé.
+- [ ] F15-T12 : deux travaux du même type soumis coup sur coup (deux `evil` SSID A/B, deux `sta` ou
+      deux `deauth`) gardent chacun leurs paramètres d'origine, dans l'ordre FIFO.
+- [ ] F15-T13 : `scan_task` empêchée de se garer au-delà de `SCAN_PARK_TIMEOUT_MS` → `ESP_ERR_TIMEOUT`
+      dans l'ack et dans le log, aucun changement de mode, scan récupéré ensuite.
+
+### Captures WPA2 séparées — `pmkid` et `handshake`
 
 `pmkid` et `handshake` sont deux commandes autonomes, sans commande radio unifiée ni repli
 automatique. Les résultats terrain de `docs/journal.md` (handshake TestLabAP affiché, PMKID négatif)
@@ -30,14 +77,13 @@ ne valent pas validation Hashcat ni recette complète.
 - [ ] Vérifier qu'un travail `handshake` ne produit **aucun ack `cmd:"pmkid"`**.
 - [ ] Vérifier la restauration radio après échec : promiscuous coupé, MAC d'origine rendue, retour
       en `WIFI_MODE_STA`, scan repris.
-- [ ] Vérifier la durée bornée (`dur` ≤ 60 s, plafond `PMKID_TIMEOUT_MAX_S`) et la RAM après le travail.
-- [ ] Capture PMKID **positive** (hash `WPA*01*` puis `hashcat -m 22000`) : non démontrée à ce jour.
-      TestLabAP ne convient pas (Hostapd 2.11, `wpa_key_mgmt=WPA-PSK` : le M1 ne porte pas le KDE
-      PMKID `00:0F:AC` type 4). Utiliser un AP de laboratoire qui annonce réellement ce KDE, ou une
-      variante de Hostapd patchée/recompilée pour WPA-PSK. `disable_pmksa_caching=0`, `okc=1` et
-      `ieee80211w=0` ne corrigent pas ce comportement : aucune correction uniquement par
-      `hostapd.conf`.
-- [ ] Ne pas modifier le firmware PMKID sur la seule base du timeout TestLabAP.
+- [ ] Vérifier la durée bornée (`dur` ≤ 60 s, plafond `PMKID_TIMEOUT_MAX_S`) et la RAM après le
+      travail.
+- [ ] Capture PMKID **positive** puis `hashcat -m 22000` : non démontrée à ce jour. TestLabAP ne
+      convient pas (Hostapd 2.11, `wpa_key_mgmt=WPA-PSK` : le M1 ne porte pas le KDE PMKID `00:0F:AC`
+      type 4). Utiliser un AP de laboratoire qui annonce réellement ce KDE, ou une variante de
+      Hostapd patchée/recompilée pour WPA-PSK ; `disable_pmksa_caching=0`, `okc=1` et
+      `ieee80211w=0` ne corrigent pas ce comportement.
 
 **Handshake (`handshake`, hash `WPA*02*`)**
 
@@ -49,51 +95,57 @@ ne valent pas validation Hashcat ni recette complète.
 - [ ] Vérifier qu'un échec Handshake ne produit pas d'ack `cmd:"pmkid"` et laisse seulement l'ack de
       fin `{"cmd":"job","job":"handshake","ok":false,…}`.
 - [ ] Vérifier la durée bornée (`dur` ≤ 60 s, `HANDSHAKE_MAX_S`), la restauration radio et la RAM.
-- [ ] Validation Hashcat (`hashcat -m 22000`, mot de passe connu) : **à faire**, aucun résultat fourni.
-
-## Evil twin (lab)
-
-- [ ] N'utiliser le travail `evil` que sur des réseaux et appareils autorisés (lab / engagement) ;
-      la page factice remonte les identifiants en clair sur `ack` (stockés en SQLite côté C2).
-- [ ] Décider si la capture doit être chiffrée/limitée côté serveur avant un usage hors lab.
-- [ ] Même règle pour `handshake` : le hash `WPA*02*` publié sur `ack` permet un craquage hors
-      ligne du mot de passe, il est stocké tel quel en SQLite.
-
-## Implémenté, recette à exécuter
-
-Fonctions fusionnées dans `main` (commits du 2026-12-13 et du 2026-12-14) : ce ne sont plus des
-perspectives, le code existe et compile en `-Werror`. Seuls les essais terrain restent à faire et à
-consigner dans `docs/journal.md` (sections « Fusions récentes »).
+- [ ] `hashcat -m 22000` sur le hash `WPA*02*` capturé, mot de passe connu : **à faire**, aucun
+      résultat fourni.
 
 ### WPS passif — commande `wps`
 
-- [ ] Exécuter `wps` (bssid, `ch`, `dur` ≤ 60 s) sur un AP de laboratoire qui annonce l'IE WPS :
-      vérifier `found`, fabricant, modèle, nom d'appareil, état et verrouillage AP Setup Locked dans
-      l'onglet WPS, puis consigner le log.
-- [ ] Vérifier l'absence d'émission (capture externe), l'absence d'association et l'absence d'écriture
-      NVS pendant la fenêtre, puis le retour du canal, du mode et de la RAM.
+État : `components/control/wps.c`, travail strictement passif (promiscuous sur le canal ciblé, IE
+221 `00:50:F2` type 4), aucune émission, aucune association, aucune écriture NVS. Attributs publiés :
+fabricant, modèle, nom d'appareil, état et AP Setup Locked ; fenêtre `dur` ≤ `WPS_MAX_S` = 60 s
+(20 s par défaut).
+
+- [ ] Exécuter `wps` (bssid, `ch`, `dur`) sur un AP de laboratoire qui annonce l'IE WPS : vérifier
+      `found`, fabricant, modèle, nom d'appareil, état et verrouillage AP Setup Locked dans l'onglet
+      WPS, puis consigner le log.
+- [ ] Vérifier l'absence d'émission (capture externe), l'absence d'association et l'absence
+      d'écriture NVS pendant la fenêtre, puis le retour du canal, du mode et de la RAM.
 
 ### Inventaire LAN — commande `lan`
 
-- [ ] Exécuter `lan` (ssid, pass, `dur` 10 à 120 s) sur un réseau autorisé : hôtes, ports ouverts
-      (22, 53, 80, 443, 445, 3389, 8080, 8443) et statut d'isolation dans l'onglet LAN.
+État : connexion STA, bail DHCP borné par `LAN_TIMEOUT_S` = 30 s, découverte ARP plafonnée à /24,
+puis sondage TCP des ports 22, 53, 80, 443, 445, 3389, 8080 et 8443. Seul un résumé JSON remonte
+sur `ack` (`cmd:"lan"`), avec le statut d'isolation ; `PPP_DEF` reste la route par défaut.
+
+- [ ] Exécuter `lan` (ssid, pass, `dur` 10 à 120 s ; 30, 60 ou 120 s dans l'interface) sur un réseau
+      autorisé : hôtes, ports ouverts et statut d'isolation dans l'onglet LAN.
 - [ ] Vérifier que `PPP_DEF` reste la route par défaut (MQTT et sessions intacts pendant l'audit) et
       que le résumé JSON reste de l'ordre de quelques kilo-octets.
+- [ ] Comparer avec un réseau sans isolation : statut « probable » seulement quand la passerelle est
+      la seule répondante.
 
 ### Détection BLE — publication `ext`
+
+État : classification dans `components/scanners/ble_match.c` à partir des annonces déjà captées
+(Find My/AirTag, Tile, SmartTag, TrackR, HID, skimmer), sans émission. Publication unique par
+session sur `ecole/<id>/ext` (`cmd:"ble_alerts"`), message borné à `BLE_ALERT_MSG_MAX` = 512 o ;
+mode `strict` par défaut (`BLE_ALERT_STRICT=1`), mode large avec `0`. Un skimmer reste une hypothèse
+(`"certain": false`).
 
 - [ ] Vérifier sur le terrain la classification Find My/AirTag, Tile, SmartTag, HID et skimmer en
       mode `strict`, puis comparer avec le mode large (`BLE_ALERT_STRICT=0`).
 - [ ] Estimer les faux positifs en lieu public (trackers en passage, modules génériques) : un
-      skimmer reste une hypothèse (`"certain": false`) et ne doit pas être présenté autrement.
+      skimmer reste une hypothèse et ne doit pas être présenté autrement.
+- [ ] Vérifier le message `ext` : un seul par session, champs et exemples conformes, taille ≤ 512 o.
 
 ### Double partition OTA — commande `ota`
 
-- État : table `ota_0` / `ota_1` de 3 Mo avec `otadata` et rollback automatique ; commande `ota` du
-  firmware qui n'accepte qu'une URL `https://` sur `OTA_URL_HOST` (valeur de remplacement
-  `ota.redteam.example`). La commande existe côté firmware mais **n'est pas exposée par l'API**
-  (`ALLOWED_CMDS` de `server/web/app.py`) et **aucun hôte HTTPS ne distribue le binaire** : aucune
-  mise à jour n'a encore été installée.
+État : table `ota_0` / `ota_1` de 3 Mo avec `otadata` et rollback automatique ; commande `ota` du
+firmware qui n'accepte qu'une URL `https://` sur `OTA_URL_HOST` (valeur de remplacement
+`ota.redteam.example`). La commande existe côté firmware mais **n'est pas exposée par l'API**
+(`ALLOWED_CMDS` de `server/web/app.py`) et **aucun hôte HTTPS ne distribue le binaire** : aucune
+mise à jour n'a encore été installée.
+
 - [ ] Héberger le binaire, fixer l'hôte et son certificat, exposer `ota` dans l'API avec les mêmes
       bornes que le firmware, puis tester une installation et un rollback (image cassée).
 - [ ] Vérifier le comportement sans 4G au démarrage : image non confirmée, retour à l'image
@@ -101,43 +153,25 @@ consigner dans `docs/journal.md` (sections « Fusions récentes »).
 
 ### MQTT TLS — `CONFIG_APP_MQTT_TLS` (port 8883)
 
-- État : code compilable avec l'option (`mqtts://…:8883`, CA embarquée via
-  `components/cloud/certs/ca.crt`, tampons mbedTLS en PSRAM) et deux listeners déclarés dans
-  `server/mqtt/mosquitto.conf`. Le listener 8883 n'est **ni déployé ni joignable** : aucun certificat
-  n'est présent dans l'arbre et le firmware livré reste compilé sans TLS.
+État : code compilable avec l'option (`mqtts://…:8883`, CA embarquée si
+`components/cloud/certs/ca.crt` existe — fichier produit par `server/setup.sh`, non versionné ;
+sinon repli sur le bundle de CA d'ESP-IDF ; tampons mbedTLS en PSRAM) et deux listeners déclarés
+dans `server/mqtt/mosquitto.conf`. Le listener 8883 n'est **ni déployé ni joignable** : aucun
+certificat n'est présent dans l'arbre et le firmware livré reste compilé sans TLS.
+
 - [ ] Lancer `server/setup.sh` sur le VPS, ouvrir 8883, fermer 1883 depuis Internet, puis compiler
       avec `CONFIG_APP_MQTT_TLS=y` et vérifier la connexion (CA embarquée, `online` côté serveur).
 - [ ] Relever la RAM interne après une connexion TLS et comparer à la référence F11.
 
-## Signature HMAC des commandes — non fusionnée
+### Endurance 24 h (F14-T7)
 
-Développée sur la branche `feat/p3-cmd-hmac` (commit `b08ed25`), **non fusionnée** dans `main` : la
-fusion entre en conflit sur `main/app_main.c` (enregistrement des commandes et initialisation NVS
-réécrits depuis), ainsi que sur `server/setup.sh` et `server/web/bridge.py`. Le code prévoit
-`CMD_HMAC_KEY` dans `secrets.h` : `seq` + `sig` (HMAC-SHA256 en forme canonique, `seq` issu du `rid`
-SQLite et refusé s'il n'est pas strictement croissant), mode legacy inchangé sans clé.
-
-Reste à faire : reporter l'initialisation NVS et l'enregistrement du handler dans l'`app_main.c`
-actuel, reprendre les ajouts serveur (`setup.sh`, `bridge.py`), recompiler en `-Werror` avec puis sans
-clé, et tester le refus d'une commande non signée, d'une signature erronée et d'un `seq` rejoué.
-
-## Recette restante (tests non exécutés)
-
-- [ ] Endurance 24 h (F14-T7) : RAM interne, `mqtt_restarts`, reprises après coupure — aucun relevé.
-- [ ] PMKID positif : AP de laboratoire annonçant le KDE `00:0F:AC` type 4 (TestLabAP ne le porte
-      pas) — aucun hash `WPA*01*` obtenu à ce jour.
-- [ ] `hashcat -m 22000` sur un hash `WPA*01*` (PMKID) et sur un hash `WPA*02*` (handshake), mot de
-      passe connu — aucune sortie Hashcat fournie.
-- [ ] Le reste des tests F15 et des captures WPA2 est listé plus haut (« F15 — à faire » et
-      « Captures WPA2 séparées ») et dans la recette du journal.
+- [ ] Relever la RAM interne, `mqtt_restarts` et les reprises après coupure sur 24 h — aucun relevé
+      à ce jour.
 
 ## Perspectives et évolutions (V2)
 
-- **Signature HMAC** : voir « Signature HMAC des commandes — non fusionnée » ci-dessus.
 - **Débit 4G** : UART avec contrôle de flux à 460 800 / 921 600 bauds ou hôte USB, voir
   « Limitations matérielles connues » ci-dessous.
-- **TLS, OTA, WPS passif, BLE passif et inventaire LAN** ne sont plus des perspectives : voir
-  « Implémenté, recette à exécuter ».
 
 ## Limitations matérielles connues (liaison 4G UART / pivot TCP)
 
