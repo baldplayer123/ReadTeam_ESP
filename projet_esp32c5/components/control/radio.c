@@ -49,7 +49,7 @@ void radio_scan_gate(void)
         // Attente BLOQUANTE : xEventGroupWaitBits attend qu'un bit passe à 1 ; RADIO_HELD l'est
         // déjà, donc l'appeler ici ne bloquait pas (boucle active, IDLE affamée -> TWDT).
         // vTaskDelay rend la main à l'ordonnanceur ; le watchdog est nourri à chaque tour.
-        vTaskDelay(pdMS_TO_TICKS(250));
+        vTaskDelay(pdMS_TO_TICKS(SCAN_GATE_POLL_MS));
         esp_task_wdt_reset();
     }
     xEventGroupClearBits(g_eg, SCAN_PARKED);
@@ -151,6 +151,27 @@ static bool dequeue(queued_job_t *out)
     return ok;
 }
 
+// radio_task est inscrite au TWDT : l'attente de SCAN_PARKED est donc découpée en tranches
+// courtes, chacune suivie d'un esp_task_wdt_reset(), jusqu'à SCAN_PARK_TIMEOUT_MS.
+static bool wait_scan_parked(void)
+{
+    const int64_t until = esp_timer_get_time() + (int64_t)SCAN_PARK_TIMEOUT_MS * 1000;
+    const uint32_t slice_ms = WDT_SLICE_MS / 2;
+    for (;;) {
+        int64_t remain_ms = (until - esp_timer_get_time()) / 1000;
+        if (remain_ms <= 0) {
+            return false;
+        }
+        uint32_t wait_ms = (remain_ms < (int64_t)slice_ms) ? (uint32_t)remain_ms : slice_ms;
+        EventBits_t bits = xEventGroupWaitBits(g_eg, SCAN_PARKED, pdFALSE, pdTRUE,
+                                               pdMS_TO_TICKS(wait_ms));
+        esp_task_wdt_reset();                   // une tranche au plus entre deux nourrissages
+        if ((bits & SCAN_PARKED) != 0) {
+            return true;
+        }
+    }
+}
+
 // Filet : la radio revient toujours à l'état du scan, même si le travail a échoué.
 static void restore_scan_wifi(void)
 {
@@ -175,8 +196,7 @@ static void run_job(const radio_job_t *j)
     xEventGroupSetBits(g_eg, RADIO_HELD);
 
     esp_err_t err = ESP_ERR_TIMEOUT;
-    if ((xEventGroupWaitBits(g_eg, SCAN_PARKED, pdFALSE, pdTRUE,
-                             pdMS_TO_TICKS(SESSION_MAX_MS + 5000)) & SCAN_PARKED) == 0) {
+    if (!wait_scan_parked()) {
         // Ne jamais changer de mode pendant que le scan peut encore utiliser la radio.
         ESP_LOGE(TAG, "%s : scan_task pas garée dans le délai, travail annulé", s_cur);
     } else {
@@ -212,7 +232,7 @@ static void radio_task(void *arg)
     esp_task_wdt_add(NULL);
     queued_job_t current;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WDT_SLICE_MS / 2));
         esp_task_wdt_reset();
         while (dequeue(&current)) {
             run_job(&current.job);

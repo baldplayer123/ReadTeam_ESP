@@ -60,6 +60,10 @@
 #define SCAN_TASK_STACK      4096
 #define SCAN_TASK_PRIO       3
 #define WDT_SLICE_MS         10000      // attente découpée pour nourrir le watchdog (F10)
+#define SCAN_PARK_TIMEOUT_MS (SESSION_MAX_MS + 5000)   // F15 : délai laissé au scan pour se garer
+#define SCAN_GATE_POLL_MS    250        // F15 : pas de sondage de radio_scan_gate()
+#define SCAN_WAIT_SLICE_MS   500        // F15 : tranche d'attente d'intervalle ; avec
+                                        // SCAN_GATE_POLL_MS, parking en moins d'une seconde
 
 // --- GNSS (F7) : SIMCom A7670E (firmware A011B05A7670M7_F), vérifié par la sonde ---
 #define GNSS_CMD_ON          "AT+CGNSSPWR=1"   // série A76xx (AT+CGPS=1 : SIM7600)

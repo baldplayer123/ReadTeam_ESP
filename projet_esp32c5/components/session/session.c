@@ -167,10 +167,12 @@ static void scan_task(void *arg)
         int64_t now = esp_timer_get_time();
         if (now < next) {
             uint32_t bits = 0, ms = (uint32_t)((next - now) / 1000);
-            // Attente interruptible, découpée en tranches pour nourrir le watchdog (jamais vTaskDelay).
-            xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(ms < WDT_SLICE_MS ? ms : WDT_SLICE_MS));
+            // Attente interruptible, découpée en tranches : nourrit le watchdog (jamais vTaskDelay)
+            // et revérifie RADIO_HELD au plus toutes les SCAN_WAIT_SLICE_MS (500 ms).
+            uint32_t slice = ms < SCAN_WAIT_SLICE_MS ? ms : SCAN_WAIT_SLICE_MS;
+            xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(slice));
             esp_task_wdt_reset();
-            radio_scan_gate();                                  // F15 : jusqu'à 10 s d'attente ici
+            radio_scan_gate();                                  // F15 : se garer en moins d'1 s
             if (bits & NOTIF_RECONF) {
                 next = last + (int64_t)s_interval_s * 1000000;
                 settings_save_if_dirty();
