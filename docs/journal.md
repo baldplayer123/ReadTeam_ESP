@@ -321,69 +321,15 @@ la fiche réseau, hash affiché (et copiable) dans la console de travail. Idem d
 `tools/patch_deauth.py` reste nécessaire pour que les rafales soient réellement émises. Build debug
 et release OK sans avertissement (piles : `job_handshake` 112 o, callback 32 o) ; F15-T15 à exécuter.
 
-## F15 — tunnel NAT 4G du portail `evil` (ajout lab, tests à exécuter)
+## F15 — tunnel NAT 4G (évalué puis volontairement écarté)
 
-La commande `evil` accepte maintenant `"nat": true|false` (case « Tunnel NAT 4G (lab) » de l'onglet
-Commandes, `nat` absent ou faux par défaut). Avec `nat: true`, en plus du portail captif :
+Un prototype de passerelle SoftAP → 4G par NAPT lwIP (`CONFIG_LWIP_IP_FORWARD` + `CONFIG_LWIP_IPV4_NAPT`) a été implémenté et testé sur matériel réel, puis **volontairement retiré de l'interface et désactivé dans `sdkconfig.defaults`** pour trois raisons techniques :
 
-- `portal_nat_start()` (`components/control/portal.c`) active le NAPT lwIP sur le netif AP
-  (`esp_netif_napt_enable()`), remet PPP comme route par défaut (le SoftAP ne doit pas la prendre)
-  et fait annoncer par le DHCP du SoftAP un **DNS amont** joignable par le tunnel (option 6) :
-  celui appris de PPP (F3/F4) s'il existe, sinon `PORTAL_NAT_DNS_FALLBACK` (1.1.1.1). Le DNS captif
-  (192.168.4.1) reste en serveur secondaire : tunnel coupé, la page de connexion revient.
-- `portal_nat_stop()` désactive le NAPT (`esp_netif_napt_disable()`), remet le DNS captif en
-  principal et retire l'option 6 : le portail redevient un portail captif classique. Appelé avant
-  `portal_http_stop()` à la fermeture du travail, y compris si l'activation a échoué à mi-chemin.
-- Si le NAPT n'est pas compilé ou que le SoftAP n'a pas d'adresse, le travail continue en portail
-  captif seul (log `tunnel NAT demandé mais non actif`) au lieu d'échouer.
+1. **Contexte protocole en 2026 (HTTPS / HSTS / QUIC / DoH)** : le trafic web des smartphones et navigateurs modernes est quasi intégralement chiffré de bout en bout (TLS 1.3, HSTS préchargé, DNS-over-HTTPS, HTTP/3 QUIC). Relayer le trafic en NAT transparent n'apporte aucune visibilité utile sur les flux applicatifs et ne justifie pas la complexité ni l'exposition du forfait 4G.
+2. **Conflit avec le portail captif automatique** : annoncer un DNS amont via DHCP empêche les sondes OS (`captive.apple.com`, `connectivitycheck.gstatic.com`) d'être résolues vers `192.168.4.1`, ce qui supprime l'ouverture automatique du portail captif sur smartphone.
+3. **Contrainte matérielle UART 115200 bauds + CMUX sans RTS/CTS** : le lien série vers le modem A7670E plafonne à ~10 Ko/s utiles partagés entre PPP (données), AT (GNSS/RSSI) et le C2 MQTT. Les rafales d'un smartphone (2–5 Mo par page) saturent la liaison et dégradent la réactivité du C2.
 
-`CONFIG_LWIP_IP_FORWARD=y` et `CONFIG_LWIP_IPV4_NAPT=y` dans `sdkconfig.defaults`, portmap
-désactivée (`CONFIG_LWIP_IPV4_NAPT_PORTMAP=n`) : le tunnel n'en a pas besoin. La compression
-d'en-tête TCP de PPP (VJ) est retirée (`CONFIG_LWIP_PPP_VJ_HEADER_COMPRESSION=n`) : ESP-IDF la
-déconseille avec le NAPT, et le modem ne la négocie pas dans notre cas.
-
-### Coût mémoire
-
-| Élément | Coût | Où |
-| --- | --- | --- |
-| `LWIP_IP_FORWARD` | quelques centaines d'octets de code (chemin `ip4_forward`) | flash |
-| `LWIP_IPV4_NAPT` | `ip4_napt.c` compilé (≈ 4 Ko de code) + champs `napt`/suivi des connexions | flash |
-| Table NAPT (`IP_NAPT_MAX` = 512 entrées × 32 o) | ≈ 16 Ko, **alloués seulement à l'activation** et libérés par `ip_napt_disable()` | PSRAM en premier (`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` via `mem_clib_calloc`), RAM interne en repli |
-| Portmap (32 entrées × 16 o) | 0 (désactivée) | — |
-| Contexte de travail `portal_arg` | 1 octet de plus (booléen `nat`) | RAM interne (file radio) |
-
-Une fois le tunnel fermé, il ne reste rien : `ip_napt_deinit()` libère la table, et la RAM revient
-à son niveau d'avant le travail (à confirmer par la mesure F15-T7). Le coût réel du NAPT pendant le
-travail porte donc sur ~16 Ko de PSRAM **plus** les tampons TCP/UDP des connexions traduites
-(`CONFIG_LWIP_MAX_ACTIVE_TCP`) et la file de réassemblage IP : un client qui télécharge sature vite
-les 4 associations du SoftAP (`AP_MAX_CONN`) et la mémoire lwIP.
-
-### Précautions (lab uniquement)
-
-- Le SoftAP est **ouvert** : quiconque à portée peut utiliser la 4G du boîtier (forfait, traçabilité
-  par l'opérateur) et voir la page de connexion factice. Ne l'activer que sur des réseaux et des
-  appareils autorisés, et pour une durée bornée (`dur`, plafonnée par l'arbitre).
-- Pas de traduction IPv6 : seul IPv4 passe par le tunnel ; les clients en double pile sortent en
-  IPv4 via la 4G.
-- Sans IP PPP (`PPP connecté` absent, modem éteint, couverture perdue), le NAT est actif mais rien
-  ne sort : le DHCP annonce toujours 1.1.1.1, la résolution échoue, le DNS captif secondaire
-  reprend la main. Vérifier l'état de la liaison (F4) avant de conclure à un problème de tunnel.
-- Les baux DHCP déjà distribués ne changent pas : un client déjà associé garde le DNS captif
-  jusqu'à reconnexion (ou expiration du bail).
-- En mode tunnel, l'inactivité HTTP ne ferme plus le travail (l'activité des clients n'est pas
-  visible du portail) : seule la durée demandée ou « Reprendre » l'arrête. Le tunnel reste donc
-  ouvert jusqu'à l'échéance, même sans client.
-- La 4G est partagée avec MQTT, la synchronisation NTP et les envois WiGLE : un client qui sature
-  le lien retarde les acquittements et peut faire expirer les commandes du C2.
-- Aucun `esp_wifi_set_mode()` n'est ajouté : le mode APSTA vient toujours de l'arbitre (`radio.c`).
-
-| Test | Résultat | Détail |
-| --- | --- | --- |
-| Build debug + release | à faire | zéro avertissement ; vérifier `CONFIG_LWIP_IPV4_NAPT=y` dans `sdkconfig` |
-| `evil` + `nat:true` + téléphone | à faire | IP par DHCP, `ping 8.8.8.8` et résolution DNS via la 4G, page toujours servie sur 192.168.4.1 |
-| `evil` + `nat:false` | à faire | comportement inchangé : pas de sortie Internet, DNS captif seul |
-| Fermeture (`dur` atteinte ou « Reprendre ») | à faire | logs `tunnel NAPT fermé`, NAPT désactivé, DNS captif rétabli, scan repris, RAM interne revenue |
-| `nat:true` sans IP PPP | à faire | log `DNS de PPP inconnu, amont 1.1.1.1`, tunnel inopérant mais portail fonctionnel |
+Le mode retenu reste donc le **portail captif seul (`192.168.4.1`, DNS captif)**, léger, déterministe et sans impact sur la liaison 4G/MQTT. Les améliorations réseau découvertes lors de ces tests (tampons UART/DTE agrandis, `LWIP_TCPIP_CORE_LOCKING_INPUT`, LCP Echo 80 s et escalade `recovery.c` sur PPP bloqué) ont en revanche été conservées pour fiabiliser durablement la liaison 4G.
 
 ## F15 — recette des captures WPA2 séparées (PMKID et Handshake)
 

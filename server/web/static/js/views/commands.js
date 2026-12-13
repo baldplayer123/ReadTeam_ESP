@@ -181,20 +181,13 @@ export function mount(root, ctx) {
               </select>
               <span class="cfg-h">portail actif</span>
             </div>
-            <div class="cfg-field">
-              <span class="cfg-k">Passerelle</span>
-              <label class="check pill" for="cm-evil-nat" title="Active le NAPT lwIP : les clients du SoftAP sortent par la 4G">
-                <input type="checkbox" id="cm-evil-nat"> Tunnel NAT 4G
-              </label>
-              <span class="cfg-h">NAPT SoftAP → 4G</span>
-            </div>
           </div>
           <div class="row">
-            <button class="btn danger" id="cm-evil-run">Lancer l'Evil Twin</button>
+            <button class="btn danger" id="cm-evil-run">Lancer le portail</button>
             <span class="spacer"></span>
             <span class="muted small">192.168.4.1</span>
           </div>
-          <p class="note">Réseau ouvert au nom du SSID ciblé, page de connexion factice, identifiants remontés au C2. Avec le tunnel NAT 4G, le SoftAP devient une passerelle vers la 4G et le travail dure la totalité du temps demandé.</p>
+          <p class="note">SoftAP ouvert avec DNS captif (192.168.4.1) : ouverture automatique du portail sur les clients connectés.</p>
         </div>
       </div>
       <div class="stack">
@@ -780,25 +773,23 @@ export function mount(root, ctx) {
     }
     const ssid = root.querySelector("#cm-evil").value.trim();
     const dur = Number(root.querySelector("#cm-evil-dur").value);
-    const nat = root.querySelector("#cm-evil-nat").checked;
     if (!ssid) return toast({ title: "SSID cible manquant", kind: "warn" });
     const restore = setBusy(evilBtn, "Envoi…");
     const ctl = openJobConsole({
       job: "evil",
-      title: `Evil Twin — ${ssid}`,
-      subtitle: nat ? "Portail captif + tunnel NAT 4G" : "Portail captif",
+      title: `Portail — ${ssid}`,
+      subtitle: "Portail captif (DNS 192.168.4.1)",
       device: state.deviceId,
       steps: ["Envoi au module", "Portail actif sur l'ESP", "Résultat"],
       fields: [
-        ["SSID cloné", ssid],
+        ["SSID", ssid],
         ["Durée", `${dur} s`],
-        ["Tunnel NAT 4G", nat ? "actif" : "non"],
         ["Module", state.deviceId],
       ],
       maxMs: (dur + 120) * 1000,
     });
     try {
-      const rid = await send("evil", { ssid, dur, nat });
+      const rid = await send("evil", { ssid, dur });
       ctl.bindRid(rid);
       if (rid == null) ctl.finish("bad", "Échec");
     } finally {

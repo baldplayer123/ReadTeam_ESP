@@ -9,16 +9,13 @@ CONFIG_SPIRAM=y
 
 # Modem 4G (PPP) et BLE seul (NimBLE)
 CONFIG_LWIP_PPP_SUPPORT=y
-# Tunnel du portail « evil » (F15, lab) : le SoftAP route ses clients vers la 4G (NAPT lwIP).
-# Table NAPT allouée seulement à l'activation (~16 Ko en PSRAM, libérée à la fermeture) ;
-# portmap laissé de côté : le tunnel n'en a pas besoin.
-CONFIG_LWIP_IP_FORWARD=y
-CONFIG_LWIP_IPV4_NAPT=y
-CONFIG_LWIP_IPV4_NAPT_PORTMAP=n
-# La compression d'en-tête TCP (VJ) de PPP n'est pas compatible avec le NAPT
-# (recommandation d'ESP-IDF) : le modem ne la négocie pas, on la retire.
+# Tunnel NAPT 4G volontairement désactivé (choix d'architecture documenté dans docs/journal.md :
+# en 2026 le trafic web est quasi intégralement HTTPS/HSTS/QUIC, le DNS amont casse la popup
+# captive automatique, et le lien UART 115200 + CMUX borne le débit utile à ~10 Ko/s).
+CONFIG_LWIP_IP_FORWARD=n
+CONFIG_LWIP_IPV4_NAPT=n
 CONFIG_LWIP_PPP_VJ_HEADER_COMPRESSION=n
-# Écho LCP : détecte une liaison PPP morte (80 s : tolère les rafales NAPT sur CMUX 115200)
+# Écho LCP : détecte une liaison PPP morte (80 s : tolère les rafales sur CMUX 115200)
 CONFIG_LWIP_ENABLE_LCP_ECHO=y
 CONFIG_LWIP_LCP_ECHOINTERVAL=20
 CONFIG_LWIP_LCP_MAXECHOFAILS=4

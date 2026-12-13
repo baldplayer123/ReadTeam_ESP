@@ -265,8 +265,6 @@ def command(c: Command):
         if not c.ssid or not (1 <= len(c.ssid) <= 32):
             raise HTTPException(400, "SSID cible requis (1–32 caractères)")
         payload["ssid"] = c.ssid
-        # Tunnel NAT 4G : le module active le NAPT SoftAP -> PPP pendant le travail.
-        payload["nat"] = bool(c.nat)
     elif c.cmd == "sta":
         if not c.ssid or not (1 <= len(c.ssid) <= 32):
             raise HTTPException(400, "SSID requis (1–32 caractères)")
