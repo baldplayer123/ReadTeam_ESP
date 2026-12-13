@@ -6,10 +6,9 @@
 // F15 : travaux prêts à l'emploi soumis à l'arbitre radio (components/control/radio.c).
 // Chaque travail rend la radio au scan à son retour (l'arbitre force WIFI_MODE_STA).
 
-// Evil twin : SoftAP ouvert clonant le SSID fourni, page de connexion factice qui remonte
-// les identifiants soumis au C2. Durée dur_s (0 = MAINT_TIMEOUT_S). Avec `nat`, le SoftAP sert
-// aussi de passerelle vers la 4G (NAPT lwIP + DNS amont annoncé par DHCP).
-esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s, bool nat);
+// Evil twin : SoftAP ouvert clonant le SSID fourni, portail captif (DNS captif + page de
+// connexion factice) qui remonte les identifiants soumis au C2. Durée dur_s (0 = MAINT_TIMEOUT_S).
+esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s);
 
 // Deauth : rafales de désauthentification 802.11 vers le BSSID ciblé, sur son canal.
 // `bssid` au format aa:bb:cc:dd:ee:ff ; `dur_s` borné à DEAUTH_MAX_S.

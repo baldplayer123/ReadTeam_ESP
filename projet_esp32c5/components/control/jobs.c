@@ -4,9 +4,7 @@
 #include "esp_log.h"
 #include "esp_attr.h"
 #include "esp_wifi.h"
-#include "esp_wifi_ap_get_sta_list.h"
 #include "esp_event.h"
-#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -28,49 +26,14 @@ static const char *TAG = "jobs";
 
 struct portal_arg {
     char ssid[33];
-    bool nat;                       // tunnel NAPT SoftAP -> 4G
 };
 
 _Static_assert(sizeof(struct portal_arg) <= RADIO_JOB_ARG_MAX, "paramètres evil trop grands pour la file");
-
-// Tunnel NAT : PPP_DEF doit rester la route par défaut pendant tout le travail (une perte d'IP
-// côté 4G la fait réévaluer). On la contrôle toutes les 5 s et on journalise une fois par minute
-// l'état des ressources : c'est ce qui permet de relier une panne terrain (MQTT muet, PPP perdu)
-// à une route détournée ou à un épuisement de la RAM interne sans noyer la console.
-#define NAT_ROUTE_CHECK_MS  5000
-#define NAT_STATE_LOG_MS    60000
-
-static void nat_route_check(void)
-{
-    esp_netif_t *ppp = esp_netif_get_handle_from_ifkey("PPP_DEF");   // clé de ESP_NETIF_DEFAULT_PPP()
-    if (ppp == NULL || esp_netif_get_default_netif() == ppp) {
-        return;
-    }
-    esp_err_t e = esp_netif_set_default_netif(ppp);
-    ESP_LOGW(TAG, "tunnel NAT : route par défaut reprise par PPP (%s)", esp_err_to_name(e));
-}
-
-static void nat_log_state(void)
-{
-    wifi_sta_list_t ap = { 0 };
-    int clients = -1;
-    if (esp_wifi_ap_get_sta_list(&ap) == ESP_OK) {
-        clients = ap.num;
-    }
-    esp_netif_t *def = esp_netif_get_default_netif();
-    const char *route = (def != NULL) ? esp_netif_get_ifkey(def) : NULL;
-    ESP_LOGI(TAG, "tunnel NAT : %d client(s) AP, route %s, interne %u o (bloc %u o), PSRAM %u o",
-             clients, route != NULL ? route : "aucune",
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-}
 
 static esp_err_t job_evil(void *arg)
 {
     const struct portal_arg *a = (const struct portal_arg *)arg;
     const char *ssid = (a != NULL) ? a->ssid : AP_SSID;
-    const bool nat = (a != NULL) && a->nat;
     esp_err_t e = portal_wifi_start(ssid, 0);
     if (e != ESP_OK) {
         return e;
@@ -86,43 +49,19 @@ static esp_err_t job_evil(void *arg)
         portal_wifi_stop();
         return e;
     }
-    bool nat_on = false;
-    if (nat) {
-        // Portail captif conservé : si le tunnel n'est pas disponible (NAPT non compilé, pas
-        // d'adresse sur le SoftAP), le travail reste utile au lieu d'échouer.
-        nat_on = portal_nat_start() == ESP_OK;
-        if (!nat_on) {
-            ESP_LOGW(TAG, "evil twin : tunnel NAT demandé mais non actif, portail captif seul");
-        }
-    }
-    ESP_LOGW(TAG, "evil twin : SoftAP \"%s\" sur %s%s", ssid, PORTAL_AP_IP_ADDR,
-             nat_on ? " + tunnel NAPT 4G" : "");
-    // Avec le tunnel, l'activité des clients ne passe pas par le portail HTTP : seule la durée
-    // demandée arrête le travail (l'échéance de l'arbitre le borne de toute façon).
-    int64_t next_route = esp_timer_get_time() + (int64_t)NAT_ROUTE_CHECK_MS * 1000;
-    int64_t next_state = esp_timer_get_time() + (int64_t)NAT_STATE_LOG_MS * 1000;
+    ESP_LOGW(TAG, "evil twin : SoftAP \"%s\" sur %s", ssid, PORTAL_AP_IP_ADDR);
+    // Portail captif seul : l'activité des clients passe par la page de connexion, son absence
+    // depuis MAINT_TIMEOUT_S suffit à solder le travail (l'échéance de l'arbitre le borne aussi).
     while (!radio_should_stop()) {
-        if (!nat_on && portal_idle_s() >= (uint32_t)MAINT_TIMEOUT_S) {
+        if (portal_idle_s() >= (uint32_t)MAINT_TIMEOUT_S) {
             ESP_LOGI(TAG, "portail inactif depuis %d s : fermeture", MAINT_TIMEOUT_S);
             break;
-        }
-        if (nat_on) {
-            const int64_t now = esp_timer_get_time();
-            if (now >= next_route) {
-                nat_route_check();
-                next_route = now + (int64_t)NAT_ROUTE_CHECK_MS * 1000;
-            }
-            if (now >= next_state) {
-                nat_log_state();
-                next_state = now + (int64_t)NAT_STATE_LOG_MS * 1000;
-            }
         }
         vTaskDelay(pdMS_TO_TICKS(500));
         radio_wdt_reset();
     }
-    // Nettoyage identique sur resume, échéance de l'arbitre et échec partiel : le tunnel est
-    // coupé en premier, puis le portail, puis le DNS captif et la radio.
-    portal_nat_stop();
+    // Nettoyage identique sur resume, échéance de l'arbitre et échec partiel : le portail d'abord,
+    // puis le DNS captif et la radio.
     portal_http_stop();
     portal_dns_stop();
     portal_wifi_stop();
@@ -551,14 +490,13 @@ esp_err_t job_submit_handshake(const char *bssid, const char *ssid, uint32_t cha
     return radio_submit(&job);
 }
 
-esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s, bool nat)
+esp_err_t job_submit_evil(const char *ssid, uint32_t dur_s)
 {
     if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32) {
         return ESP_ERR_INVALID_ARG;
     }
     struct portal_arg arg = { 0 };
     strlcpy(arg.ssid, ssid, sizeof arg.ssid);
-    arg.nat = nat;
     const radio_job_t job = {
         .name = "evil",
         .needs = WIFI_MODE_APSTA,

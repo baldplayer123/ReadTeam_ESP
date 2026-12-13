@@ -12,8 +12,4 @@ esp_err_t portal_dns_start(void);    // DNS captif : toute requête -> 192.168.4
 void portal_dns_stop(void);
 esp_err_t portal_http_start(void);
 void portal_http_stop(void);
-// Tunnel 4G : NAPT lwIP sur le netif AP (clients SoftAP -> 4G PPP) et DNS amont annoncé par le
-// DHCP du SoftAP. À couper avant portal_http_stop() ; sans NAPT compilé, renvoie ESP_ERR_NOT_SUPPORTED.
-esp_err_t portal_nat_start(void);
-void portal_nat_stop(void);
 uint32_t portal_idle_s(void);        // secondes depuis la dernière requête HTTP

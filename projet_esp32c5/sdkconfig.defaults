@@ -9,28 +9,36 @@ CONFIG_SPIRAM=y
 
 # Modem 4G (PPP) et BLE seul (NimBLE)
 CONFIG_LWIP_PPP_SUPPORT=y
-# Tunnel NAPT 4G volontairement désactivé (choix d'architecture documenté dans docs/journal.md :
-# en 2026 le trafic web est quasi intégralement HTTPS/HSTS/QUIC, le DNS amont casse la popup
-# captive automatique, et le lien UART 115200 + CMUX borne le débit utile à ~10 Ko/s).
-CONFIG_LWIP_IP_FORWARD=n
-CONFIG_LWIP_IPV4_NAPT=n
 CONFIG_LWIP_PPP_VJ_HEADER_COMPRESSION=n
 # Écho LCP : détecte une liaison PPP morte (80 s : tolère les rafales sur CMUX 115200)
 CONFIG_LWIP_ENABLE_LCP_ECHO=y
 CONFIG_LWIP_LCP_ECHOINTERVAL=20
 CONFIG_LWIP_LCP_MAXECHOFAILS=4
 
-# Fiabilisation du chemin d'entrée PPP/lwIP (UART 115200 bauds + CMUX sans RTS/CTS) :
-# LWIP_TCPIP_CORE_LOCKING(+_INPUT) évite la saturation du vivier interne de 8 messages
-# (MEMP_NUM_TCPIP_MSG_INPKT) qui faisait échouer pppos_input_tcpip() en ERR_MEM et
-# provoquait la perte des réponses LCP Echo (-> PPP erreur 9) ou des PINGRESP MQTT.
+# Pas de relais IP entre netifs : le SoftAP du portail captif ne route pas ses clients vers la 4G
+# (décision d'architecture documentée dans docs/journal.md). CONFIG_LWIP_IP_FORWARD garde donc sa
+# valeur par défaut (n) : le module n'a que deux sorties, PPP (4G) et l'interface AP locale.
+
+# Fiabilisation du chemin d'entrée PPP/lwIP (UART 115200 bauds + CMUX sans RTS/CTS). Sert au C2
+# MQTT, aux requêtes AT/GNSS et à l'API HTTP : ces options ne concernent aucun relais entre netifs.
+# LWIP_TCPIP_CORE_LOCKING(+_INPUT) fait traiter les paquets entrants dans le contexte de
+# l'appelant, sous le verrou du cœur lwIP, sans allouer de message. Le vivier contourné
+# (MEMP_NUM_TCPIP_MSG_INPKT : 8 messages, non réglable par Kconfig, ~0,3 Ko de RAM interne) était
+# saturé par les rafales PPP : pppos_input_tcpip() échouait en ERR_MEM et lwIP jetait les trames
+# entrantes, donc les réponses d'écho LCP (-> PPP erreur 9) et les PINGRESP MQTT (« NO PING RESP »).
+# Sans CORE_LOCKING_INPUT, l'entrée PPP repasserait par ce vivier de 8 messages : c'est la
+# saturation constatée sur le terrain, d'où son maintien. Coût RAM : le verrou est un mutex
+# statique de quelques dizaines d'octets, que la suppression du vivier compense au-delà.
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
+# Boîtes aux lettres de réception des sockets portées à 16 au lieu de 6 (défaut IDF). Elles ne
+# servent qu'à absorber les rafales locales : la tâche DNS captif ne relit son socket UDP que
+# toutes les 300 ms (sondes A/AAAA des clients pendant l'ouverture de la page de connexion) et
+# la tâche C2 peut être retardée par un scan pendant qu'un flux MQTT/TLS arrive sur un lien PPP
+# à 115200 bauds. Coût : 16 pointeurs par socket (~64 o), soit ~0,4 Ko de RAM interne pour les
+# 6 sockets ouverts au pire (HTTP du portail + MQTT + DNS captif + SNTP).
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
-CONFIG_LWIP_MAX_ACTIVE_TCP=16
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 
