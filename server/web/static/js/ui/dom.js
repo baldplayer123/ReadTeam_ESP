@@ -37,6 +37,63 @@ export const pct = (v) => `${Math.round(v * 100)} %`;
 export const rssiClass = (r) => (r >= -60 ? "rssi-g" : r >= -75 ? "rssi-m" : "rssi-b");
 export const rssiBars = (r) => (r >= -60 ? 4 : r >= -70 ? 3 : r >= -80 ? 2 : 1);
 
+/** Micro-barres de signal (SVG 14×12, 4 paliers). Couleur héritée via currentColor. */
+export function rssiMeter(r) {
+  const n = r == null ? 0 : rssiBars(r);
+  const bars = [4, 6, 8, 10].map((h, i) =>
+    `<rect x="${i * 4}" y="${12 - h}" width="2" height="${h}" rx="1" class="${i < n ? "on" : ""}"/>`
+  ).join("");
+  const label = r == null ? "RSSI inconnu" : `RSSI ${r} dBm`;
+  return `<svg class="rssi-meter ${rssiClass(r)}" viewBox="0 0 14 12" width="14" height="12" role="img" aria-label="${esc(label)}">${bars}</svg>`;
+}
+
+/** Famille de sécurité d'une chaîne d'authentification WiGLE. */
+export function secKind(auth) {
+  const a = (auth || "").toUpperCase();
+  if (a.includes("WPA3")) return "wpa3";
+  if (a.includes("WEP")) return "wep";
+  if (a.includes("WPA2") || /\bWPA\b/.test(a) || a.includes("EAP")) return "wpa2";
+  if ((a === "[ESS]" || a.includes("OPEN") || a.includes("OWE")) && !/WPA|WEP|EAP/.test(a)) return "open";
+  return "other";
+}
+
+function legacyCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "-1000px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+/** Copie dans le presse-papiers et reflète le résultat sur le bouton (classe .done + libellé). */
+export async function copyToClipboard(text, btn = null) {
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); ok = true; }
+    else ok = legacyCopy(text);
+  } catch { ok = legacyCopy(text); }
+  if (btn) {
+    btn.classList.toggle("done", ok);
+    btn.classList.toggle("failed", !ok);
+    const label = btn.querySelector(".copy-label");
+    const prev = label ? label.textContent : null;
+    if (label) label.textContent = ok ? "Copié" : "Échec";
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.classList.remove("done", "failed");
+      if (label) label.textContent = prev;
+    }, 1300);
+  }
+  return ok;
+}
+
 export function band(n) {
   if (n.freq) return n.freq >= 5000 ? "5 GHz" : "2,4 GHz";
   if (n.channel) return n.channel > 14 ? "5 GHz" : "2,4 GHz";
