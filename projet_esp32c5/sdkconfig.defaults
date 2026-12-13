@@ -18,10 +18,10 @@ CONFIG_LWIP_IPV4_NAPT_PORTMAP=n
 # La compression d'en-tête TCP (VJ) de PPP n'est pas compatible avec le NAPT
 # (recommandation d'ESP-IDF) : le modem ne la négocie pas, on la retire.
 CONFIG_LWIP_PPP_VJ_HEADER_COMPRESSION=n
-# Écho LCP : détecte une liaison PPP morte (modem éteint, couverture perdue) en ~30 s (F4)
+# Écho LCP : détecte une liaison PPP morte (80 s : tolère les rafales NAPT sur CMUX 115200)
 CONFIG_LWIP_ENABLE_LCP_ECHO=y
-CONFIG_LWIP_LCP_ECHOINTERVAL=10
-CONFIG_LWIP_LCP_MAXECHOFAILS=3
+CONFIG_LWIP_LCP_ECHOINTERVAL=20
+CONFIG_LWIP_LCP_MAXECHOFAILS=4
 
 # Débit NAPT SoftAP <-> PPP : le chemin d'entrée lwIP est le goulot. La profondeur de boîte aux
 # lettres (CONFIG_LWIP_TCPIP_RECVMBOX_SIZE) ne borne PAS les paquets entrants : ceux-ci passent

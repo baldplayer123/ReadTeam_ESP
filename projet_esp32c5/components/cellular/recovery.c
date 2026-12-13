@@ -16,6 +16,7 @@ static const char *TAG = "recovery";
 static int64_t  s_lost_us;          // début de la perte d'IP (0 : connecté)
 static int64_t  s_next_us;          // prochain essai
 static int      s_fail;             // essais depuis la perte
+static int      s_ppp_fail;         // relances CMUX+PPP consécutives sans retour d'IP
 static int      s_hw_resets_seq;    // redémarrages matériels consécutifs sans retour de l'IP
 static int      s_sim_fail;         // essais consécutifs avec SIM pas prête (lien 4G jamais établi)
 static int      s_sim_resets;       // redémarrages matériels déclenchés par la SIM
@@ -143,12 +144,37 @@ static void try_recover(esp_modem_dce_t *dce)
 
     if (cellular_wait_registered(RECOVERY_REG_WAIT_S, false) != ESP_OK) {
         ESP_LOGW(TAG, "modem vivant mais pas de couverture : on attend");
+        s_ppp_fail = 0;                             // F4-04 : pas de couverture != PPP bloqué
         return;
+    }
+
+    if (s_ppp_fail >= RECOVERY_MAX_PPP_FAILS) {
+#if MODEM_PWRKEY >= 0
+        if (s_hw_resets_seq >= RECOVERY_MAX_HW_RESETS) {
+            ESP_LOGE(TAG, "PPP sans IP après %d redémarrages matériels : redémarrage de l'ESP32",
+                     s_hw_resets_seq);
+            vTaskDelay(pdMS_TO_TICKS(100));         // laisse partir la ligne de log
+            esp_restart();
+        }
+        ESP_LOGW(TAG, "PPP bloqué après %d relances sans IP : redémarrage matériel %d/%d",
+                 s_ppp_fail, s_hw_resets_seq + 1, RECOVERY_MAX_HW_RESETS);
+        s_ppp_fail = 0;
+        cellular_power_cycle();
+        cellular_count_hw_reset();
+        esp_err_t rerr = cellular_bring_up(cellular_sync_after_power_cycle, RECOVERY_REG_WAIT_S);
+        ESP_LOGI(TAG, "modem relancé (escalade PPP) : %s", esp_err_to_name(rerr));
+        return;
+#else
+        ESP_LOGE(TAG, "PPP bloqué après %d relances sans IP et broche PWR non câblée", s_ppp_fail);
+        s_ppp_fail = 0;
+#endif
     }
 
     esp_err_t err = esp_modem_set_mode(dce, ESP_MODEM_MODE_CMUX);
     s_reconnects++;
-    ESP_LOGI(TAG, "relance CMUX + PPP n°%" PRIu32 " : %s", s_reconnects, esp_err_to_name(err));
+    s_ppp_fail++;
+    ESP_LOGI(TAG, "relance CMUX + PPP n°%" PRIu32 " (sans IP %d/%d) : %s",
+             s_reconnects, s_ppp_fail, RECOVERY_MAX_PPP_FAILS, esp_err_to_name(err));
 }
 
 void cellular_supervise(void)
@@ -165,6 +191,7 @@ void cellular_supervise(void)
         }
         s_lost_us = 0;
         s_fail = 0;
+        s_ppp_fail = 0;
         s_hw_resets_seq = 0;
         s_sim_fail = 0;
         s_sim_resets = 0;

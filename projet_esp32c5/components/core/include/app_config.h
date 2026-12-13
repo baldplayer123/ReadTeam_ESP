@@ -29,9 +29,9 @@
 #define MODEM_BAUD           115200
 #define MODEM_DEVICE         ESP_MODEM_DCE_GENERIC   // A7670 absent de la liste esp_modem
 #define MODEM_APN            "free"     // Free Mobile ; le PIN est dans secrets.h (SIM_PIN)
-#define MODEM_UART_RX_BUF    4096
-#define MODEM_UART_TX_BUF    1024
-#define MODEM_DTE_BUF        2048
+#define MODEM_UART_RX_BUF    8192
+#define MODEM_UART_TX_BUF    4096
+#define MODEM_DTE_BUF        4096
 #define MODEM_TASK_STACK     4096
 #define MODEM_TASK_PRIO      5
 #define MODEM_SYNC_TRIES     15         // essais de AT (1 s d'écart) au démarrage
@@ -54,6 +54,7 @@
 #define RECOVERY_REG_WAIT_S      10     // attente de l'enregistrement pendant un essai
 #define RECOVERY_MAX_HW_RESETS   2      // redémarrages du modem sans effet avant esp_restart()
 #define RECOVERY_MAX_SIM_FAILS   2      // essais avec SIM pas prête avant redémarrage du modem
+#define RECOVERY_MAX_PPP_FAILS   3      // relances CMUX+PPP sans IP avant redémarrage du modem
 
 // --- sessions (F10) ---
 #define SCAN_INTERVAL_S      300        // 0 = continu ; sinon 60..3600
