@@ -8,7 +8,30 @@ Reçoit ce que publie le module (topics `ecole/<id>/…`, voir F11 à F14 du cah
 | `wigle` | fichier WiGLE CSV 1.6 complet | observations, réseaux agrégés, carte |
 | `sessions` | résumé JSON de session | onglet Sessions |
 | `ack` | réponse JSON à une commande | onglet Commandes, état du module |
-| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"status"\|"evil"\|"deauth"\|"pause"\|"resume"\|"sta","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin et deauth lab, pause/reprise, connexion STA) |
+| `cmd` (publié) | `{"cmd":"scan"\|"interval"\|"config"\|"status"\|"evil"\|"deauth"\|"pmkid"\|"handshake"\|"pause"\|"resume"\|"sta","rid":n}` | boutons de l'onglet Commandes (F15 : evil twin et deauth lab, captures PMKID et Handshake séparées, pause/reprise, connexion STA) |
+
+### Captures WPA2 : `pmkid` et `handshake`
+
+Le C2 envoie deux commandes distinctes, par `POST /api/cmd` (corps `{"device":"esp32c5-01","cmd":…}`)
+ou directement sur `ecole/<id>/cmd` :
+
+| Commande | Paramètres | Travail firmware | Ack de résultat |
+| --- | --- | --- | --- |
+| `pmkid` | `bssid` `aa:bb:cc:dd:ee:ff`, `ssid` 1–32 octets, `ch` 1–196, `dur` 1–60 s (défaut 15) | association WPA2 avec un mot de passe factice, écoute du EAPOL M1, **aucune deauth** | `{"cmd":"pmkid","ok":true,"bssid":"…","ssid":"…","hc22000":"WPA*01*…"}` ; `ok:false` et `hc22000:""` si rien avant `dur` |
+| `handshake` | mêmes champs, `dur` 1–60 s (défaut 20) | rafales de deauth puis paire M1+M2, **aucune association ni phase PMKID** | `{"cmd":"handshake","bssid":"…","ssid":"…","sta":"…","hash":"WPA*02*…"}` ; en cas d'échec, aucun ack `cmd:"handshake"`, seul l'ack de fin `{"cmd":"job","job":"handshake","ok":false,"err":"…"}` |
+
+Les paramètres hors bornes sont refusés par `/api/cmd` (`bssid`/`ch`/`ssid` obligatoires, `dur` 1–60 s).
+Le format `WPA*01*` (Hashcat 22000 type 01) porte le PMKID, le BSSID, la STA et le SSID en
+hexadécimal ; `WPA*02*` (type 02) porte le MIC, le BSSID, la STA, le SSID, l'ANonce et la trame
+EAPOL. Chaque ligne est recopiable telle quelle pour `hashcat -m 22000`.
+
+Il n'existe **aucune commande radio unifiée** (« capture WPA2 ») et **aucun repli automatique** : un
+`pmkid` qui échoue ne lance ni deauth ni travail `handshake`, et un `handshake` ne produit pas d'ack
+`pmkid`. Les deux travaux passent par le même arbitre radio (`radio.c`), qui les sérialise et rend la
+radio au scan à la fin, avec ou sans succès.
+
+À ne pas confondre avec l'ack `{"cmd":"capture","ssid":…,"user":…,"pass":…}` publié par la page
+factice du portail Evil Twin (`evil`) : ce sont des identifiants soumis, pas un hash WPA.
 
 - `mqtt/` : Mosquitto, mot de passe + ACL par compte, **sans TLS** pour l'instant (port 1883).
 - `web/` : FastAPI + paho-mqtt + SQLite ; page `static/` qui se met à jour seule (fetch toutes les 5 s).

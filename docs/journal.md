@@ -294,7 +294,7 @@ Wi-Fi annule également le travail au lieu de l'exécuter dans un mauvais mode. 
 | F15-T9 `grep -rn esp_wifi_set_mode components/ main/` | à faire | `radio.c` + `scanners/wifi_scan.c` (init, avant l'arbitre) — seul écart assumé |
 | F15-T12 deux travaux du même type, paramètres différents | à faire | soumettre coup sur coup deux `evil` (SSID A/B), deux `sta` ou deux `deauth` ; chaque travail utilise ses paramètres d'origine, dans l'ordre FIFO |
 | F15-T13 dépassement de l'attente `SCAN_PARKED` | à faire | test instrumenté : empêcher `scan_task` de se garer pendant > `SESSION_MAX_MS + 5 s` en nourrissant le TWDT ; ack/log `ESP_ERR_TIMEOUT`, aucun changement de mode, scan ensuite récupéré |
-| F15-T14 `handshake` | à faire | client de test reconnecté par les rafales ; ack `handshake` portant `WPA*02*…`, hash vérifié avec `hashcat -m 22000` (mot de passe connu) ; travail borné, scan repris |
+| F15-T15 `handshake` | à faire | client de test reconnecté par les rafales ; ack `handshake` portant `WPA*02*…` ; validation Hashcat à faire séparément (voir la recette des captures WPA2) ; travail borné, scan repris |
 
 Deauth : la bibliothèque WiFi d'ESP-IDF bloque les trames 0xC0 brutes (`wifi:unsupport frame type:
 0xc0`). L'override au lien (symbole non weak + `--allow-multiple-definition`, puis `--wrap`) ne
@@ -319,7 +319,7 @@ La paire est publiée sur `ack` au format Hashcat 22000
 Commande `handshake` (bssid, ssid, ch, dur ≤ `HANDSHAKE_MAX_S`), bouton « Handshake (lab) » dans
 la fiche réseau, hash affiché (et copiable) dans la console de travail. Idem deauth :
 `tools/patch_deauth.py` reste nécessaire pour que les rafales soient réellement émises. Build debug
-et release OK sans avertissement (piles : `job_handshake` 112 o, callback 32 o) ; F15-T14 à exécuter.
+et release OK sans avertissement (piles : `job_handshake` 112 o, callback 32 o) ; F15-T15 à exécuter.
 
 ## F15 — tunnel NAT 4G du portail `evil` (ajout lab, tests à exécuter)
 
@@ -384,3 +384,33 @@ les 4 associations du SoftAP (`AP_MAX_CONN`) et la mémoire lwIP.
 | `evil` + `nat:false` | à faire | comportement inchangé : pas de sortie Internet, DNS captif seul |
 | Fermeture (`dur` atteinte ou « Reprendre ») | à faire | logs `tunnel NAPT fermé`, NAPT désactivé, DNS captif rétabli, scan repris, RAM interne revenue |
 | `nat:true` sans IP PPP | à faire | log `DNS de PPP inconnu, amont 1.1.1.1`, tunnel inopérant mais portail fonctionnel |
+
+## F15 — recette des captures WPA2 séparées (PMKID et Handshake)
+
+Recette ouverte : `pmkid` et `handshake` sont deux travaux autonomes, sans commande radio unifiée
+et sans repli de l'un vers l'autre. Les deux lignes marquées « preuve terrain » ci-dessous sont les
+relevés fournis, sans log joint dans le dépôt ; elles ne valent ni validation Hashcat ni recette
+complète. Tout le reste reste à exécuter et à consigner avec son log.
+
+| Test | Résultat | Détail |
+| --- | --- | --- |
+| Build debug + release | à faire | zéro avertissement ; vérifier `CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y` pour les autres travaux |
+| F15-T14 `pmkid` négatif sur TestLabAP | preuve terrain (test négatif), recette à compléter | association réussie jusqu'à `run` sur le BSSID et le canal attendus ; activation puis désactivation du sniffer ; `ESP_ERR_NOT_FOUND` après 15 s ; aucune Deauth ; aucun repli vers `handshake` ; restauration radio. Aucun hash `WPA*01*` produit. |
+| F15-T14 échec PMKID → ni deauth ni travail `handshake` | preuve terrain (test négatif), recette à compléter | même essai : aucune trame 0xC0 et aucun ack `cmd:"handshake"` ; l'échec reste un ack `{"cmd":"pmkid","ok":false,"hc22000":""}` |
+| F15-T14 `pmkid` positif + `hashcat -m 22000` | à faire | AP de laboratoire annonçant le KDE PMKID `00:0F:AC` type 4, ou Hostapd patché/recompilé pour WPA-PSK ; aucun résultat Hashcat fourni à ce jour |
+| F15-T14 durée bornée et RAM après PMKID | à faire | `dur` ≤ 60 s (`PMKID_TIMEOUT_MAX_S`), minimum de RAM revenu après le travail |
+| F15-T15 `handshake` capturé et affiché (TestLabAP) | preuve terrain (capture et affichage), recette à compléter | JobConsole : artefact `WPA*02*`, BSSID et client affichés, hash copiable. Ne vaut pas validation Hashcat. |
+| F15-T15 travail `handshake` sans ack `pmkid` | à faire | vérifier qu'aucun ack `cmd:"pmkid"` n'est publié pendant ou après la capture handshake |
+| F15-T15 `hashcat -m 22000` sur le WPA*02* | à faire | mot de passe de test connu ; à déclarer OK seulement avec la sortie Hashcat réelle |
+| F15-T15 durée bornée, restauration radio et RAM | à faire | travail borné par `HANDSHAKE_MAX_S`, promiscuous coupé, MAC d'origine rendue, scan repris, RAM stable |
+| Distinction avec l'ack `capture` du portail Evil Twin | à faire | un hash WPA (`WPA*01*`/`WPA*02*`) n'est jamais confondu avec `{"cmd":"capture","ssid":…,"user":…,"pass":…}` |
+
+**Pourquoi le PMKID échoue sur TestLabAP.** TestLabAP utilise Hostapd 2.11 avec
+`wpa_key_mgmt=WPA-PSK`. Dans la construction PTKSTART de Hostapd, l'ajout du KDE PMKID dans le M1
+est prévu pour certains chemins IEEE802.1X/OWE/SAE, mais pas pour ce chemin WPA-PSK. Le M1 ne
+contient donc pas le KDE constructeur `00:0F:AC` type 4 attendu (Key Data vide), et le timeout est
+le comportement normal. `disable_pmksa_caching=0`, `okc=1` et `ieee80211w=0` ne corrigent pas ce
+comportement : il n'existe pas de correction uniquement par `hostapd.conf`. Conserver TestLabAP pour
+les tests Handshake et PMKID négatif ; pour un PMKID positif, utiliser un AP de laboratoire qui
+annonce réellement ce KDE ou une variante de Hostapd patchée/recompilée pour WPA-PSK. Ne pas
+modifier le firmware PMKID sur la seule base de ce timeout.

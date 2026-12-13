@@ -2990,8 +2990,14 @@ if len(mins) >= 20:
 | F15-10 | Aucune session perdue ni redémarrage lors des transitions ; pic de RAM borné par le travail le plus lourd (exclusivité). | DOIT | T, A |
 | F15-11 | Travail `deauth` (lab) : cible et canal validés, durée bornée, retour au scan et résultat sur `ack`. | DOIT | T |
 | F15-12 | La FIFO possède une copie privée des paramètres de chaque travail ; si le scan ne se gare pas ou si le mode est refusé, le travail est annulé sans toucher la radio. | DOIT | T, I |
+| F15-13 | Travail `pmkid` (lab) : association WPA2 avec un mot de passe factice, écoute du EAPOL M1 et publication d'un hash Hashcat 22000 `WPA*01*` sur `ack` (`cmd:"pmkid"`). Aucune deauth et aucun repli vers `handshake`. | DOIT | T, I |
+| F15-14 | Travail `handshake` (lab) : rafales de deauth puis capture d'une paire M1+M2 d'un vrai client et publication d'un hash `WPA*02*` sur `ack` (`cmd:"handshake"`). Aucune association et aucune phase PMKID. | DOIT | T, I |
 
 **Possible / pas possible.** Une seule radio Wi-Fi : exclusivité stricte, un travail à la fois. Un travail qui ouvre un SoftAP ou se connecte en STA verrouille le canal : le scan ne peut pas tourner en même temps, d'où la pause. Le BLE (NimBLE) et la 4G (UART du modem) sont indépendants et continuent. L'exclusivité a un avantage : le pic de RAM n'est jamais « scan + tous les travaux » mais « scan + le travail le plus lourd », donc on dimensionne pour le pire travail seul. Une variante de scan (canal précis, dwell plus long) **n'est pas** un travail : c'est du scan paramétré, ça étend F8 sans passer par l'arbitre. Une fonction purement BLE ne passe pas non plus par l'arbitre Wi-Fi.
+
+**Deux captures WPA2 indépendantes.** `pmkid` (hash `WPA*01*`) et `handshake` (hash `WPA*02*`) sont deux commandes distinctes, avec `bssid`, `ssid`, `ch` et `dur` ; il n'existe **aucune commande radio unifiée** (« capture WPA2 ») et **aucun repli automatique**. `pmkid` s'associe à l'AP ciblé avec un mot de passe factice et lit le KDE PMKID dans le M1, sans deauth ; `handshake` réveille les clients par des rafales de deauth puis retient la paire M1+M2, sans association ni phase PMKID. Chaque travail publie son propre ack : `{"cmd":"pmkid","ok":…,"bssid":…,"ssid":…,"hc22000":"WPA*01*…"}` (hash vide et `ok:false` si rien avant `dur`), ou `{"cmd":"handshake","bssid":…,"ssid":…,"sta":…,"hash":"WPA*02*…"}` (en cas d'échec, seul l'ack de fin `{"cmd":"job","job":"handshake","ok":false,…}` est publié). Un ack `{"cmd":"capture","ssid":…,"user":…,"pass":…}` vient uniquement de la page factice du portail `evil` et ne doit pas être confondu avec un hash WPA.
+
+**Limite TestLabAP (PMKID).** TestLabAP utilise Hostapd 2.11 avec `wpa_key_mgmt=WPA-PSK`. Dans la construction PTKSTART de Hostapd, l'ajout du KDE PMKID dans le M1 est prévu pour certains chemins IEEE802.1X/OWE/SAE, mais pas pour ce chemin WPA-PSK : le M1 ne contient pas le KDE constructeur `00:0F:AC` type 4 attendu (Key Data vide). Le timeout PMKID est donc normal sur cette cible. `disable_pmksa_caching=0`, `okc=1` et `ieee80211w=0` ne corrigent pas ce comportement, et il n'existe pas de correction uniquement par `hostapd.conf`. Garder TestLabAP pour les tests Handshake et PMKID négatif ; un PMKID positif exige un AP de laboratoire qui annonce réellement ce KDE ou une variante de Hostapd patchée/recompilée pour WPA-PSK. Ne pas modifier le firmware PMKID sur la seule base de ce timeout.
 
 **Modèle** — `components/control/include/radio.h`
 
@@ -3324,6 +3330,8 @@ public (radio.h expose `wifi_mode_t` et le contrôle d'include d'IDF 6.x l'impos
 pendant l'attente d'intervalle (sinon un travail attendrait la fin de l'intervalle, jusqu'à 3600 s) ;
 `cloud_publish_job_state()` au lieu de `radio_publish_state()` ; **SoftAP ouvert sans mot de passe** (décision produit), page factice sans jeton : les seules commandes sont celles du C2 authentifié.
 
+Travaux `pmkid` et `handshake` (lab) ajoutés dans `jobs.c` et `eapol.c`, avec les commandes `{"cmd":"pmkid","bssid":…,"ssid":…,"ch":…,"dur":…}` et `{"cmd":"handshake",…}` (mêmes champs). `pmkid` publie `cloud_publish_pmkid()` (`cmd:"pmkid"`, `ok`, `bssid`, `ssid`, `hc22000`) ; `handshake` publie `cloud_publish_handshake()` (`cmd:"handshake"`, `bssid`, `ssid`, `sta`, `hash`). Le résultat terrain sur TestLabAP (handshake `WPA*02*` affiché, PMKID négatif après 15 s) et la recette à exécuter sont dans `docs/journal.md`.
+
 Revue de robustesse : `radio_job_t.arg_size` permet à la FIFO de copier chaque contexte dans son
 stockage aligné (`RADIO_JOB_ARG_MAX` = 128 o) ; les anciens tampons statiques partagés sont supprimés.
 Le travail courant utilise une copie privée, donc un emplacement de file réutilisé ne peut pas modifier
@@ -3365,6 +3373,8 @@ la liste et les critères sont dans `docs/journal.md`.
 | F15-T11 | Système | `deauth` vers un point d'accès et un client de test autorisés. | Client déconnecté pendant les rafales ; durée bornée ; scan repris ; erreurs TX et ack vérifiés. |
 | F15-T12 | Intégration | Soumettre coup sur coup deux travaux du même type avec des paramètres différents (SSID A/B pour `evil` ou `sta`, cibles pour `deauth`). | Chaque travail utilise ses paramètres d'origine, dans l'ordre FIFO ; aucun écrasement par la seconde soumission. |
 | F15-T13 | Robustesse | Test instrumenté : empêcher `scan_task` de se garer pendant plus de `SESSION_MAX_MS + 5 s`, tout en nourrissant le TWDT. | Travail annulé avec `ESP_ERR_TIMEOUT`, aucun changement de mode, état publié sur `ack`, scan récupéré ensuite. |
+| F15-T14 | Système | `pmkid` vers TestLabAP puis vers un AP de laboratoire annonçant le KDE PMKID. | TestLabAP (Hostapd 2.11, WPA-PSK) : association sur le bon BSSID/canal, sniffer activé puis coupé, `ESP_ERR_NOT_FOUND` après `dur`, aucune deauth, aucun ack `handshake`, radio rendue en STA. AP compatible : ack `pmkid` portant `WPA*01*`, hash accepté par `hashcat -m 22000` ; aucun ack `handshake`. |
+| F15-T15 | Système | `handshake` vers TestLabAP avec un client de test autorisé. | Ack `cmd:"handshake"` portant BSSID, `sta` et hash `WPA*02*`, affiché et copiable dans la JobConsole ; aucun ack `cmd:"pmkid"` ; durée bornée ; scan repris. La validation Hashcat est un critère séparé, à faire tant qu'aucun résultat n'est fourni. |
 
 ## Annexe A — Récapitulatif des options et outils de debug
 
@@ -3484,8 +3494,8 @@ U = unitaire, I = intégration, S = système, R = robustesse, E = endurance, In 
 | F12 Export WiGLE | F12-01 à 10 | F12-T1 à T8 | U × 3, S × 2, R × 2, E | J4 |  |
 | F13 Commandes | F13-01 à 07 | F13-T1 à T6 | S, R × 3, I, In | J4 |  |
 | F14 Supervision | F14-01 à 07 | F14-T1 à T7 | R × 4, S, E × 2 | J5 |  |
-| F15 Radio et travaux | F15-01 à 12 | F15-T1 à T9, T11 à T13 | I × 4, S × 4, E, R × 2, In | J5 |  |
-| **Total** | **108** | **98** | U 6, I 19, S 21, R 27, E 9, In 7, A 9 |  |  |
+| F15 Radio et travaux | F15-01 à 14 | F15-T1 à T9, T11 à T15 | I × 4, S × 6, E, R × 2, In | J5 |  |
+| **Total** | **110** | **100** | U 6, I 19, S 23, R 27, E 9, In 7, A 9 |  |  |
 
 **Jalons**
 
