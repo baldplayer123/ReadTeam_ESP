@@ -62,10 +62,13 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
-# ---- Statiques (résolution sûre, sans traversée) ----
+# ---- Statiques (résolution sûre, sans traversée ; no-store évite le cache 1970 sous Nix) ----
+_NO_CACHE = {"Cache-Control": "no-store"}
+
+
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    return FileResponse(os.path.join(STATIC, "index.html"), headers=_NO_CACHE)
 
 
 @app.get("/static/{path:path}")
@@ -73,7 +76,7 @@ def static(path: str):
     full = os.path.realpath(os.path.join(STATIC, path))
     if not full.startswith(STATIC + os.sep) or not os.path.isfile(full):
         raise HTTPException(404)
-    return FileResponse(full)
+    return FileResponse(full, headers=_NO_CACHE)
 
 
 # ---- Lecture ----
