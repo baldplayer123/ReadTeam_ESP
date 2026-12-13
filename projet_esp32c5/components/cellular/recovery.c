@@ -1,8 +1,10 @@
 #include <inttypes.h>
+#include <stdio.h>      // snprintf (ligne de diagnostic)
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "cellular.h"
 #include "cellular_priv.h"
@@ -33,6 +35,40 @@ void cellular_get_stats(uint32_t *reconnects, uint32_t *hw_resets)
 {
     *reconnects = s_reconnects;
     *hw_resets  = s_hw_resets;
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic d'escalade (F4) : pendant une panne, il faut distinguer une absence de couverture,
+// un UART saturé et une RAM interne basse. Une seule ligne compacte est écrite avant chaque
+// escalade et avant chaque relance CMUX+PPP, SANS aucune commande AT supplémentaire : le canal
+// est pris en exclusivité par cellular_supervise() et la récupération ne doit pas s'allonger.
+// Le CSQ vient du cache lu pendant la marche normale, l'enregistrement du dernier contrôle
+// réellement effectué ; une donnée absente est affichée « inconnu ».
+// ---------------------------------------------------------------------------
+
+static int      s_dbm;              // dernier CSQ connu (dBm ; 0 : inconnu)
+static int64_t  s_dbm_us;           // date de cette lecture
+static int      s_reg = -1;         // dernier enregistrement connu : -1 inconnu, 0 non, 1 oui
+
+static void log_diag(esp_log_level_t level, const char *why)
+{
+    int64_t now = esp_timer_get_time();
+    long long lost = s_lost_us != 0 ? (long long)(now - s_lost_us) / 1000000 : 0;
+    const char *reg_txt = s_reg < 0 ? "inconnu" : (s_reg != 0 ? "oui" : "non");
+    char sig[64];
+
+    if (s_dbm != 0) {
+        snprintf(sig, sizeof sig, "%d dBm (il y a %lld s)", s_dbm, (long long)(now - s_dbm_us) / 1000000);
+    } else {
+        snprintf(sig, sizeof sig, "inconnu");
+    }
+
+    ESP_LOG_LEVEL_LOCAL(level, TAG,
+                        "diag %s : sans IP %lld s (essai %d), relances PPP %d/%d, CSQ %s, enreg. %s,"
+                        " RAM interne %u o (bloc %u o)",
+                        why, lost, s_fail, s_ppp_fail, RECOVERY_MAX_PPP_FAILS, sig, reg_txt,
+                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
 
 // Sort de CMUX/PPP. Si le modem est muet, esp_modem ne peut pas fermer le CMUX proprement
@@ -95,6 +131,7 @@ static sim_result_t try_sim(esp_modem_dce_t *dce)
     }
 #if MODEM_PWRKEY >= 0
     if (s_sim_resets < RECOVERY_MAX_HW_RESETS) {
+        log_diag(ESP_LOG_WARN, "SIM pas prête");
         ESP_LOGW(TAG, "SIM toujours pas prête : redémarrage matériel %d/%d",
                  s_sim_resets + 1, RECOVERY_MAX_HW_RESETS);
         s_sim_resets++;
@@ -118,6 +155,7 @@ static void try_recover(esp_modem_dce_t *dce)
     leave_data_mode(dce);
 
     if (cellular_sync_at(3) != ESP_OK) {
+        log_diag(ESP_LOG_WARN, "modem muet");
 #if MODEM_PWRKEY >= 0
         if (s_hw_resets_seq >= RECOVERY_MAX_HW_RESETS) {
             ESP_LOGE(TAG, "modem muet après %d redémarrages matériels : redémarrage de l'ESP32", s_hw_resets_seq);
@@ -143,12 +181,15 @@ static void try_recover(esp_modem_dce_t *dce)
     }
 
     if (cellular_wait_registered(RECOVERY_REG_WAIT_S, false) != ESP_OK) {
+        s_reg = 0;
         ESP_LOGW(TAG, "modem vivant mais pas de couverture : on attend");
         s_ppp_fail = 0;                             // F4-04 : pas de couverture != PPP bloqué
         return;
     }
+    s_reg = 1;
 
     if (s_ppp_fail >= RECOVERY_MAX_PPP_FAILS) {
+        log_diag(ESP_LOG_WARN, "PPP bloqué");
 #if MODEM_PWRKEY >= 0
         if (s_hw_resets_seq >= RECOVERY_MAX_HW_RESETS) {
             ESP_LOGE(TAG, "PPP sans IP après %d redémarrages matériels : redémarrage de l'ESP32",
@@ -170,6 +211,7 @@ static void try_recover(esp_modem_dce_t *dce)
 #endif
     }
 
+    log_diag(ESP_LOG_INFO, "relance CMUX + PPP");
     esp_err_t err = esp_modem_set_mode(dce, ESP_MODEM_MODE_CMUX);
     s_reconnects++;
     s_ppp_fail++;
@@ -195,6 +237,14 @@ void cellular_supervise(void)
         s_hw_resets_seq = 0;
         s_sim_fail = 0;
         s_sim_resets = 0;
+        s_reg = 1;
+        // CSQ mémorisé pour le diagnostic d'escalade : lu ici, canal AT libre, jamais pendant la
+        // récupération. Une lecture par SIGNAL_PERIOD_S suffit pour situer la couverture.
+        if (now - s_dbm_us >= (int64_t)SIGNAL_PERIOD_S * 1000000) {
+            s_dbm_us = now;
+            s_dbm = 0;                              // pas de réponse = inconnu, pas la dernière valeur
+            cellular_get_signal_dbm(&s_dbm);
+        }
         return;
     }
     if (s_lost_us == 0) {

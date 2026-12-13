@@ -9,6 +9,14 @@
 #define MQTT_KEEPALIVE_S     60         // F11-01 ; LWT publié après 1,5 × keepalive
 #define MQTT_RECONNECT_MS    10000      // F11-01 : nouvel essai toutes les 10 s
 #define MQTT_NET_TIMEOUT_MS  10000
+// F4/F11 : paliers de reconnexion MQTT. Pendant une panne 4G (PPP sans IP), chaque tentative
+// échoue en « Host is unreachable » : à 10 s fixes, le journal utile est noyé et l'UART/PPP sont
+// rechargés pour rien. On espace donc 10 s -> 30 s -> 60 s (puis 60 s) tant que l'échec est un
+// échec de transport, et tout revient à 10 s dès qu'une connexion aboutit : un broker simplement
+// relancé reste ainsi détecté en quelques secondes.
+#define MQTT_BACKOFF_FIRST_S  (MQTT_RECONNECT_MS / 1000)   // 10 s : premier palier (comportement d'origine)
+#define MQTT_BACKOFF_SECOND_S 30        // deuxième palier : la panne dure
+#define MQTT_BACKOFF_MAX_S    60        // palier final : une tentative par minute
 #define MQTT_RETRANSMIT_MS   5000       // renvoi d'un QoS 1 non acquitté (défaut esp-mqtt : 1 s)
 #define PUBACK_TIMEOUT_MS    10000      // F12-07 : attente du PUBACK de chaque message
 #define BOARD_NAME           "ESP32-C5-WROOM-1"

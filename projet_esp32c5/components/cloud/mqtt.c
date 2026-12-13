@@ -4,6 +4,7 @@
 #include <string.h>     // strerror
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "cJSON.h"
 #include "diag.h"
 #include "cloud.h"
@@ -19,6 +20,29 @@ static const char *TAG = "cloud";
 esp_mqtt_client_handle_t g_mqtt;
 EventGroupHandle_t s_eg;
 static volatile uint32_t s_connects, s_disconnects;     // F11-07
+
+// ---------------------------------------------------------------------------
+// F4/F11 : back-off de reconnexion. esp-mqtt réessayait toutes les 10 s : pendant une panne 4G,
+// chaque tentative écrit une rafale de lignes esp-tls/transport (« Host is unreachable ») qui
+// noie le journal utile et recharge inutilement UART/PPP. La reconnexion automatique d'esp-mqtt
+// est conservée, mais pilotée par ce minuteur : 10 s, 30 s, puis 60 s tant que l'échec est un
+// échec de transport ; tout revient à 10 s dès qu'une connexion aboutit. Une seule ligne W par
+// palier (jamais une par tentative). Aucune écriture NVS/Flash ici : on tourne dans la tâche MQTT.
+// ---------------------------------------------------------------------------
+
+static const int s_retry_delay_s[] = {
+    MQTT_BACKOFF_FIRST_S, MQTT_BACKOFF_SECOND_S, MQTT_BACKOFF_MAX_S,
+};
+#define RETRY_STEPS ((unsigned)(sizeof s_retry_delay_s / sizeof s_retry_delay_s[0]))
+
+static esp_timer_handle_t s_retry_timer;
+static unsigned s_retry_step;                    // palier courant
+static unsigned s_retry_logged = RETRY_STEPS;    // palier déjà journalisé (RETRY_STEPS : aucun)
+static uint32_t s_retry_fails;                   // échecs consécutifs depuis la dernière connexion
+static bool s_retry_transport = true;            // dernier échec = transport (lien mort)
+static bool s_retry_detail;                      // un événement ERROR a fourni le détail TCP
+static int s_last_tls_err;                       // copie du dernier échec (ligne de palier)
+static int s_last_sock_errno;
 
 #define PUBACK_RING 8
 static volatile int s_puback[PUBACK_RING] = {-1, -1, -1, -1, -1, -1, -1, -1};
@@ -158,6 +182,17 @@ static void log_error(const esp_mqtt_error_codes_t *eh)
     }
 }
 
+// Réveille esp-mqtt quand le palier de back-off est écoulé (client en attente de reconnexion).
+static void retry_timer_cb(void *arg)
+{
+    (void)arg;
+    esp_err_t err = esp_mqtt_client_reconnect(g_mqtt);
+    if (err != ESP_OK) {
+        ESP_LOGD(TAG, "relance MQTT ignorée (%s) : client pas en attente de reconnexion",
+                 esp_err_to_name(err));
+    }
+}
+
 static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)base;
@@ -165,6 +200,19 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
         s_connects++;
+        // Retour à la normale : paliers et compteurs remis à zéro, nouvel essai à 10 s si ça recoupe.
+        if (s_retry_fails != 0) {
+            ESP_LOGI(TAG, "reconnexion au broker après %" PRIu32 " échec(s) : intervalle ramené à %d s",
+                     s_retry_fails, MQTT_BACKOFF_FIRST_S);
+        }
+        s_retry_fails = 0;
+        s_retry_step = 0;
+        s_retry_logged = RETRY_STEPS;
+        s_retry_transport = true;
+        s_retry_detail = false;
+        if (s_retry_timer != NULL) {
+            esp_timer_stop(s_retry_timer);          // minuteur déjà écoulé : ESP_ERR_INVALID_STATE
+        }
         xEventGroupSetBits(s_eg, BIT_CONNECTED);
         // F11-02 : à CHAQUE connexion (la session n'est pas persistante) ; non bloquant, part dans l'outbox.
         esp_mqtt_client_publish(g_mqtt, TOPIC("status"), "online", 0, 1, 1);
@@ -173,12 +221,49 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
                  s_connects);
         diag_print_mem("mqtt");
         break;
-    case MQTT_EVENT_DISCONNECTED:
+    case MQTT_EVENT_DISCONNECTED: {
         s_disconnects++;
         xEventGroupClearBits(s_eg, BIT_CONNECTED);
-        ESP_LOGW(TAG, "déconnecté du broker (n°%" PRIu32 "), nouvel essai dans %d s",
-                 s_disconnects, MQTT_RECONNECT_MS / 1000);
+        s_retry_fails++;
+        if (!s_retry_transport) {
+            s_retry_step = 0;                       // refus explicite du broker : rien à espacer
+        }
+        int delay_s = s_retry_delay_s[s_retry_step];
+        bool new_step = s_retry_step != s_retry_logged;
+        if (new_step) {
+            s_retry_logged = s_retry_step;
+        }
+        if (s_retry_step < RETRY_STEPS - 1) {
+            s_retry_step++;                         // 10 s -> 30 s -> 60 s, puis 60 s
+        }
+        if (new_step) {
+            if (s_retry_transport && s_retry_detail) {
+                ESP_LOGW(TAG, "broker injoignable (n°%" PRIu32 ", échec %" PRIu32 ") : esp_tls=0x%x "
+                         "(%s), errno=%d (%s), nouvel essai dans %d s (palier %u/%u)",
+                         s_disconnects, s_retry_fails, s_last_tls_err, esp_err_to_name(s_last_tls_err),
+                         s_last_sock_errno, strerror(s_last_sock_errno), delay_s, s_retry_logged + 1,
+                         RETRY_STEPS);
+            } else {
+                ESP_LOGW(TAG, "broker injoignable (n°%" PRIu32 ", échec %" PRIu32 ") : %s, nouvel "
+                         "essai dans %d s (palier %u/%u)", s_disconnects, s_retry_fails,
+                         s_retry_transport ? "lien perdu sans détail TCP"
+                                           : "connexion refusée par le broker",
+                         delay_s, s_retry_logged + 1, RETRY_STEPS);
+            }
+        } else {
+            ESP_LOGD(TAG, "toujours injoignable (n°%" PRIu32 ") : nouvel essai dans %d s",
+                     s_disconnects, delay_s);
+        }
+        s_retry_transport = true;                   // prochain échec présumé transport (lien mort)
+        s_retry_detail = false;
+        if (s_retry_timer != NULL) {
+            esp_timer_stop(s_retry_timer);
+            if (esp_timer_start_once(s_retry_timer, (uint64_t)delay_s * 1000000) != ESP_OK) {
+                ESP_LOGW(TAG, "minuteur de reconnexion indisponible : essai dans %d s perdu", delay_s);
+            }
+        }
         break;
+    }
     case MQTT_EVENT_SUBSCRIBED:
         ESP_LOGD(TAG, "abonnement confirmé (msg %d)", e->msg_id);
         break;
@@ -191,6 +276,17 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         commands_on_data(e);                                    // F13 (seul abonnement : cmd)
         break;
     case MQTT_EVENT_ERROR:
+        // Transport : une seule ligne par palier (voir DISCONNECTED) au lieu d'une par tentative.
+        if (e->error_handle != NULL && e->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+            s_retry_transport = true;
+            s_retry_detail = true;
+            s_last_tls_err = e->error_handle->esp_tls_last_esp_err;
+            s_last_sock_errno = e->error_handle->esp_transport_sock_errno;
+            ESP_LOGD(TAG, "transport (TCP) : esp_tls=0x%x (%s), errno=%d (%s)", s_last_tls_err,
+                     esp_err_to_name(s_last_tls_err), s_last_sock_errno, strerror(s_last_sock_errno));
+            break;
+        }
+        s_retry_transport = false;                  // refus du broker : pas d'espacement, mais visible
         log_error(e->error_handle);
         break;
     default:
@@ -203,6 +299,8 @@ esp_err_t cloud_start(void)
     ESP_RETURN_ON_ERROR(cloud_queue_init(), TAG, "file des sessions");   // F12 : avant session_start()
     s_eg = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(s_eg, ESP_ERR_NO_MEM, TAG, "event group");
+    const esp_timer_create_args_t tcfg = { .callback = retry_timer_cb, .name = "mqtt_retry" };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&tcfg, &s_retry_timer), TAG, "minuteur de reconnexion");
     const esp_mqtt_client_config_t cfg = {
         .broker.address.uri = MQTT_URI,
         // TLS (F11-06) : URI en mqtts://…:8883 et .broker.verification.* (plus tard)
@@ -217,6 +315,7 @@ esp_err_t cloud_start(void)
             .topic = TOPIC("status"), .msg = "offline", .msg_len = 7, .qos = 1, .retain = 1,
         },
         .network.reconnect_timeout_ms = MQTT_RECONNECT_MS,
+        .network.disable_auto_reconnect = true,             // F4/F11 : paliers pilotés par retry_timer_cb
         .network.timeout_ms = MQTT_NET_TIMEOUT_MS,
         .session.message_retransmit_timeout = MQTT_RETRANSMIT_MS, // 1 s par défaut : doublons sur 4G lente
         .buffer.size = 2048,
@@ -237,6 +336,14 @@ esp_err_t cloud_start(void)
 esp_err_t cloud_restart(void)
 {
     ESP_RETURN_ON_FALSE(g_mqtt, ESP_ERR_INVALID_STATE, TAG, "client non créé");
+    if (s_retry_timer != NULL) {
+        esp_timer_stop(s_retry_timer);                          // relance immédiate, hors palier
+    }
+    s_retry_step = 0;
+    s_retry_logged = RETRY_STEPS;
+    s_retry_fails = 0;
+    s_retry_transport = true;
+    s_retry_detail = false;
     esp_mqtt_client_stop(g_mqtt);                               // efface aussi BIT_CONNECTED (DISCONNECTED)
     xEventGroupClearBits(s_eg, BIT_CONNECTED);
     return esp_mqtt_client_start(g_mqtt);
