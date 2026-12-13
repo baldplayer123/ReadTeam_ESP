@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-// F15 : capture PMKID (lab). L'ESP32 s'associe à l'AP ciblé avec un mot de passe factice ;
+// F15 : capture PMKID. L'ESP32 s'associe à l'AP ciblé avec un mot de passe factice ;
 // la plupart des AP WPA2-PSK renvoient le PMKID dans l'EAPOL M1 (KDE constructeur
 // OUI 00:0F:AC type 4) avant toute vérification du mot de passe. La ligne Hashcat 22000
 // produite (« WPA*01*… ») permet alors un craquage hors ligne.

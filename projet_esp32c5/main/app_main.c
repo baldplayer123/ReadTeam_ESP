@@ -847,7 +847,7 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         return ESP_OK;
     }
     // F15 : travaux radio (l'arbitre les sérialise et rend la radio au scan).
-    if (strcmp(cmd, "deauth") == 0) {                      // lab uniquement
+    if (strcmp(cmd, "deauth") == 0) {
         const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
         const cJSON *ch = cJSON_GetObjectItemCaseSensitive(req, "ch");
         const cJSON *d = cJSON_GetObjectItemCaseSensitive(req, "dur");
@@ -864,7 +864,7 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         }
         return e;
     }
-    if (strcmp(cmd, "pmkid") == 0) {                      // lab uniquement
+    if (strcmp(cmd, "pmkid") == 0) {
         const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
         const cJSON *ch = cJSON_GetObjectItemCaseSensitive(req, "ch");
@@ -881,7 +881,7 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         }
         return e;
     }
-    if (strcmp(cmd, "handshake") == 0) {                  // lab uniquement
+    if (strcmp(cmd, "handshake") == 0) {
         const cJSON *bssid = cJSON_GetObjectItemCaseSensitive(req, "bssid");
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
         const cJSON *ch = cJSON_GetObjectItemCaseSensitive(req, "ch");
@@ -906,7 +906,7 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
         if (!cJSON_IsString(ssid) || ssid->valuestring == NULL) {
             return ESP_ERR_INVALID_ARG;
         }
-        // nat : booléen strict, absent = false (tunnel NAPT 4G, lab uniquement)
+        // nat : booléen strict, absent = false (tunnel NAPT 4G)
         if (nat != NULL && !cJSON_IsBool(nat)) {
             return ESP_ERR_INVALID_ARG;
         }

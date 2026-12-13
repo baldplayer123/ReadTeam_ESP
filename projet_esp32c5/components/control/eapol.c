@@ -309,7 +309,7 @@ esp_err_t eapol_pmkid_capture(const uint8_t bssid[6], const char *ssid, uint8_t 
         ESP_LOGE(TAG, "PMKID : association refusée (%s)", esp_err_to_name(err));
         goto cleanup;
     }
-    ESP_LOGW(TAG, "PMKID (lab) : %02x:%02x:%02x:%02x:%02x:%02x \"%s\" canal %u, écoute de M1 %u s",
+    ESP_LOGW(TAG, "PMKID : %02x:%02x:%02x:%02x:%02x:%02x \"%s\" canal %u, écoute M1 %u s",
              (unsigned)bssid[0], (unsigned)bssid[1], (unsigned)bssid[2], (unsigned)bssid[3],
              (unsigned)bssid[4], (unsigned)bssid[5], ssid, (unsigned)channel,
              (unsigned)timeout_s);

@@ -126,7 +126,7 @@
 #define PORTAL_HTTP_SOCKETS  4          // connexions HTTP simultanées
 #define STA_TIMEOUT_S        60         // travail sta : attente de l'IP
 
-// --- travail deauth (lab) ---
+// --- travail deauth ---
 #define WIFI_CHANNEL_MIN     1          // bornes des canaux acceptés (2,4 et 5 GHz)
 #define WIFI_CHANNEL_MAX     196
 #define DEAUTH_MAX_S         60         // durée maximale d'un travail deauth
@@ -135,7 +135,7 @@
 #define DEAUTH_BURST_MS      20         // écart entre deux trames d'une rafale
 #define DEAUTH_PERIOD_MS     100        // écart entre deux rafales
 
-// --- travail handshake WPA2 (lab) ---
+// --- travail handshake WPA2 ---
 #define HANDSHAKE_TIMEOUT_S   20         // écoute M1/M2 après la rafale initiale de deauth
 #define HANDSHAKE_MAX_S       60         // durée maximale demandée par le C2 (bornage)
 #define HANDSHAKE_MARGIN_S    5          // marge de l'échéance radio (canal, promiscuous, formatage)
@@ -148,7 +148,7 @@
 
 #define MAINT_TIMEOUT_S      600
 
-// --- travail pmkid (lab) ---
+// --- travail pmkid ---
 #define PMKID_TIMEOUT_S      15         // fenêtre d'écoute de l'EAPOL M1 après l'association
 #define PMKID_TIMEOUT_MAX_S  60         // durée maximale d'un travail pmkid
 #define PMKID_POLL_MS        100        // pas d'attente du drapeau de capture

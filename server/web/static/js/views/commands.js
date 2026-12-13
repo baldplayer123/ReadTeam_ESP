@@ -1,4 +1,4 @@
-// Vue Commandes : poste de pilotage (scan, radio) + opérations labo + journal des ACKs.
+// Vue Commandes : poste de pilotage (scan, radio) + opérations radio + journal des ACKs.
 // N'utilise que les commandes existantes : scan, status, config, interval, pause, resume,
 // evil (+ NAT 4G), deauth, sta, purge. Le suivi des travaux passe par la console de travail.
 import { sendCommand, getAcks, clearData, getNetworks } from "../api.js";
@@ -154,18 +154,13 @@ export function mount(root, ctx) {
     </div>
 
     <div class="section-head">
-      <span class="section-title">Opérations laboratoire</span>
-      <span class="badge warn">lab</span>
+      <span class="section-title">Opérations radio</span>
       <span class="spacer"></span>
-      <span class="muted small">Matériel autorisé uniquement</span>
+      <span class="muted small">Evil Twin · Deauth · PMKID · Handshake</span>
     </div>
     <div class="lab-grid">
       <div class="card">
-        <div class="card-head">
-          <h2>Evil Twin</h2>
-          <span class="spacer"></span>
-          <span class="badge warn">lab</span>
-        </div>
+        <div class="card-head"><h2>Evil Twin</h2></div>
         <div class="card-body stack">
           <div class="cfg-grid">
             <div class="cfg-field wide">
@@ -188,7 +183,7 @@ export function mount(root, ctx) {
             </div>
             <div class="cfg-field">
               <span class="cfg-k">Passerelle</span>
-              <label class="check pill" for="cm-evil-nat" title="Active le NAPT lwIP : les clients du SoftAP sortent par la 4G (lab)">
+              <label class="check pill" for="cm-evil-nat" title="Active le NAPT lwIP : les clients du SoftAP sortent par la 4G">
                 <input type="checkbox" id="cm-evil-nat"> Tunnel NAT 4G
               </label>
               <span class="cfg-h">NAPT SoftAP → 4G</span>
@@ -204,11 +199,7 @@ export function mount(root, ctx) {
       </div>
       <div class="stack">
         <div class="card">
-          <div class="card-head">
-            <h2>Deauth</h2>
-            <span class="spacer"></span>
-            <span class="badge warn">lab</span>
-          </div>
+          <div class="card-head"><h2>Deauth</h2></div>
           <div class="card-body stack">
             <div class="cfg-grid">
               <div class="cfg-field wide">
@@ -272,11 +263,7 @@ export function mount(root, ctx) {
         </div>
       </div>
       <div class="card lab-span">
-        <div class="card-head">
-          <h2>Capture PMKID / Handshake</h2>
-          <span class="spacer"></span>
-          <span class="badge warn">lab</span>
-        </div>
+        <div class="card-head"><h2>Capture PMKID / Handshake</h2></div>
         <div class="card-body stack">
           <div class="cfg-grid">
             <div class="cfg-field wide">
@@ -312,10 +299,10 @@ export function mount(root, ctx) {
             </div>
           </div>
           <div class="row">
-            <button class="btn cap-run" id="cm-pmkid-run" title="Lab uniquement">
+            <button class="btn cap-run" id="cm-pmkid-run" title="Capturer PMKID (WPA*01*)">
               <span class="cap-txt">Capturer PMKID</span><span class="cap-tag">WPA*01*</span>
             </button>
-            <button class="btn cap-run" id="cm-handshake-run" title="Lab uniquement">
+            <button class="btn cap-run" id="cm-handshake-run" title="Capturer Handshake (WPA*02*)">
               <span class="cap-txt">Capturer Handshake</span><span class="cap-tag">WPA*02*</span>
             </button>
             <span class="spacer"></span>
@@ -693,7 +680,7 @@ export function mount(root, ctx) {
       const running = st.exists && !st.ended && st.job === job;
       b.querySelector(".cap-txt").textContent = running ? "Ouvrir le suivi" : label;
       b.classList.toggle("primary", running);
-      b.title = running ? `${st.title} — en cours` : "Lab uniquement";
+      b.title = running ? `${st.title} — en cours` : label;
     }
   }
 
@@ -708,7 +695,7 @@ export function mount(root, ctx) {
       evilBtn.textContent = "Lancer l'Evil Twin";
       evilBtn.classList.add("danger");
       evilBtn.classList.remove("primary");
-      evilBtn.title = "Lab uniquement";
+      evilBtn.title = "Lancer l'Evil Twin";
     }
     // Le travail est fini : solder la ligne du journal même si l'ack a été manqué par le flux.
     if (st.exists && st.ended) {
@@ -736,13 +723,13 @@ export function mount(root, ctx) {
     const nat = root.querySelector("#cm-evil-nat").checked;
     if (!ssid) return toast({ title: "SSID cible manquant", kind: "warn" });
     const what = nat ? `l'Evil Twin + tunnel NAT 4G sur « ${ssid} »` : `l'Evil Twin sur « ${ssid} »`;
-    if (!confirm(`Lancer ${what} ? (lab uniquement)`)) return;
+    if (!confirm(`Lancer ${what} ?`)) return;
     const rid = await send("evil", { ssid, dur, nat });
     if (rid == null) return;
     openJobConsole({
       job: "evil",
       title: `Evil Twin — ${ssid}`,
-      subtitle: nat ? "Portail captif + tunnel NAT 4G · usage laboratoire" : "Portail captif · usage laboratoire",
+      subtitle: nat ? "Portail captif + tunnel NAT 4G" : "Portail captif",
       device: state.deviceId,
       rid,
       fields: [
@@ -763,7 +750,7 @@ export function mount(root, ctx) {
     if (!ch || ch < 1 || ch > 196) return toast({ title: "Canal requis (1–196)", kind: "warn" });
     const sta = root.querySelector("#cm-sta").value.trim();
     if (sta && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(sta)) return toast({ title: "MAC client invalide", kind: "warn" });
-    if (!confirm(`Lancer un deauth sur ${bssid} (canal ${ch}) ? (lab uniquement)`)) return;
+    if (!confirm(`Lancer un deauth sur ${bssid} (canal ${ch}) ?`)) return;
     const extra = { bssid, ch, dur };
     if (sta) extra.sta = sta;
     const rid = await send("deauth", extra);
@@ -771,7 +758,7 @@ export function mount(root, ctx) {
     openJobConsole({
       job: "deauth",
       title: `Deauth — ${bssid}`,
-      subtitle: "Désauthentification 802.11 · usage laboratoire",
+      subtitle: "Désauthentification 802.11",
       device: state.deviceId,
       rid,
       fields: [
@@ -816,15 +803,15 @@ export function mount(root, ctx) {
     const what = job === "pmkid"
       ? "une capture PMKID (WPA*01*)"
       : "une capture de handshake WPA2 (WPA*02*)";
-    if (!confirm(`Tenter ${what} sur « ${p.ssid} » (canal ${p.ch}, ${p.dur} s) ? (lab uniquement)`)) return;
+    if (!confirm(`Tenter ${what} sur « ${p.ssid} » (canal ${p.ch}, ${p.dur} s) ?`)) return;
     const rid = await send(job, p);
     if (rid == null) return;
     openJobConsole({
       job,
       title: `${label} — ${p.ssid}`,
       subtitle: job === "pmkid"
-        ? "Capture PMKID (EAPOL M1) · hash WPA*01* · usage laboratoire"
-        : "Capture WPA2 M1+M2 · hash WPA*02* · usage laboratoire",
+        ? "Capture PMKID (EAPOL M1) · hash WPA*01*"
+        : "Capture WPA2 M1+M2 · hash WPA*02*",
       device: state.deviceId,
       rid,
       fields: [

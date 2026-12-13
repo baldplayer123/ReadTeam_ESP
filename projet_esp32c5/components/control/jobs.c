@@ -26,7 +26,7 @@ static const char *TAG = "jobs";
 
 struct portal_arg {
     char ssid[33];
-    bool nat;                       // tunnel NAPT SoftAP -> 4G (lab)
+    bool nat;                       // tunnel NAPT SoftAP -> 4G
 };
 
 _Static_assert(sizeof(struct portal_arg) <= RADIO_JOB_ARG_MAX, "paramètres evil trop grands pour la file");
@@ -60,7 +60,7 @@ static esp_err_t job_evil(void *arg)
             ESP_LOGW(TAG, "evil twin : tunnel NAT demandé mais non actif, portail captif seul");
         }
     }
-    ESP_LOGW(TAG, "evil twin : SoftAP \"%s\" en %s%s (lab uniquement)", ssid, PORTAL_AP_IP_ADDR,
+    ESP_LOGW(TAG, "evil twin : SoftAP \"%s\" sur %s%s", ssid, PORTAL_AP_IP_ADDR,
              nat_on ? " + tunnel NAPT 4G" : "");
     // Avec le tunnel, l'activité des clients ne passe pas par le portail HTTP : seule la durée
     // demandée arrête le travail (l'échéance de l'arbitre le borne de toute façon).
@@ -161,7 +161,7 @@ static esp_err_t job_deauth(void *arg)
     uint32_t sent = 0, tx_total = 0, tx_err = 0;
     esp_err_t first_err = ESP_OK;
     int64_t end = esp_timer_get_time() + (int64_t)a->dur_s * 1000000;
-    ESP_LOGW(TAG, "deauth (lab) : %02x:%02x:%02x:%02x:%02x:%02x canal %u, %u s",
+    ESP_LOGW(TAG, "deauth : %02x:%02x:%02x:%02x:%02x:%02x canal %u, %u s",
              (unsigned)a->bssid[0], (unsigned)a->bssid[1], (unsigned)a->bssid[2],
              (unsigned)a->bssid[3], (unsigned)a->bssid[4], (unsigned)a->bssid[5],
              (unsigned)a->channel, (unsigned)a->dur_s);
@@ -530,7 +530,7 @@ static esp_err_t job_handshake(void *arg)
     }
     s_hs_listen = true;
 
-    ESP_LOGW(TAG, "handshake (lab) : %02x:%02x:%02x:%02x:%02x:%02x « %.*s » canal %u, %u s",
+    ESP_LOGW(TAG, "handshake : %02x:%02x:%02x:%02x:%02x:%02x « %.*s » canal %u, %u s",
              (unsigned)a->bssid[0], (unsigned)a->bssid[1], (unsigned)a->bssid[2],
              (unsigned)a->bssid[3], (unsigned)a->bssid[4], (unsigned)a->bssid[5],
              (int)a->ssid_len, a->ssid, (unsigned)a->channel, (unsigned)a->timeout_s);

@@ -650,7 +650,7 @@ table.data tbody tr:focus-within .copy-btn { opacity: 1; }
 .copy-line.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
 .copy-line.done .copy-label { color: var(--ok); }
 
-/* Actions labo */
+/* Opérations radio */
 .labo {
   display: flex; flex-direction: column; gap: 8px;
   padding: 10px 12px; border-radius: var(--radius);

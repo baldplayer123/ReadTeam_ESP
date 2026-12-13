@@ -86,10 +86,9 @@ export async function showNetwork(mac, type, ctx) {
       </div>`;
 
     const labo = isWifi ? `
-      <section class="labo" aria-label="Actions de laboratoire">
+      <section class="labo" aria-label="Opérations radio">
         <div class="labo-head">
-          <h3>Actions labo</h3>
-          <span class="badge warn">restreint</span>
+          <h3>Opérations radio</h3>
           <span class="spacer"></span>
           <span class="muted small mono">${esc(state.deviceId || "aucun module")}</span>
         </div>
@@ -107,7 +106,7 @@ export async function showNetwork(mac, type, ctx) {
             <span class="la-sub">${esc(handshakeOn ? "M1+M2 · 20 s" : blockReason)}</span>
           </button>
         </div>
-        <p class="labo-note">Émission 802.11 encadrée : cible unique, durée courte, journal dans Commandes.</p>
+        <p class="labo-note">Cible unique, durée courte. Suivi dans la console de travail.</p>
       </section>` : "";
 
     const html = `
@@ -163,14 +162,14 @@ export async function showNetwork(mac, type, ctx) {
     document.getElementById("deauth-target")?.addEventListener("click", async () => {
       if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
       if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
-      if (!confirm(`Lancer un deauth sur « ${net.ssid || net.mac} » (canal ${net.channel}) ? (lab uniquement)`)) return;
+      if (!confirm(`Lancer un deauth sur « ${net.ssid || net.mac} » (canal ${net.channel}) ?`)) return;
       try {
         const { rid } = await sendCommand(state.deviceId, "deauth", { bssid: net.mac, ch: net.channel, dur: 15 });
         closeDrawer();
         openJobConsole({
           job: "deauth",
           title: `Deauth — ${net.ssid || net.mac}`,
-          subtitle: "Désauthentification 802.11 · usage laboratoire",
+          subtitle: "Désauthentification 802.11",
           device: state.deviceId,
           rid,
           fields: [["BSSID", net.mac], ["Canal", String(net.channel)], ["Durée", "15 s"], ["Module", state.deviceId]],
@@ -183,7 +182,7 @@ export async function showNetwork(mac, type, ctx) {
       if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
       if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
       if (!net.ssid) return toast({ title: "SSID masqué", sub: "La capture PMKID exige le SSID en clair.", kind: "warn" });
-      if (!confirm(`Tenter une capture PMKID sur « ${net.ssid} » (canal ${net.channel}) ? (lab uniquement)`)) return;
+      if (!confirm(`Tenter une capture PMKID sur « ${net.ssid} » (canal ${net.channel}) ?`)) return;
       try {
         const { rid } = await sendCommand(state.deviceId, "pmkid", {
           bssid: net.mac, ssid: net.ssid, ch: net.channel, dur: 15,
@@ -192,7 +191,7 @@ export async function showNetwork(mac, type, ctx) {
         openJobConsole({
           job: "pmkid",
           title: `PMKID — ${net.ssid}`,
-          subtitle: "Capture PMKID (EAPOL M1) · usage laboratoire",
+          subtitle: "Capture PMKID (EAPOL M1)",
           device: state.deviceId,
           rid,
           fields: [
@@ -207,7 +206,7 @@ export async function showNetwork(mac, type, ctx) {
     document.getElementById("handshake-target")?.addEventListener("click", async () => {
       if (!state.deviceId) return toast({ title: "Aucun module sélectionné", kind: "warn" });
       if (net.channel == null) return toast({ title: "Canal inconnu pour ce réseau", kind: "warn" });
-      if (!confirm(`Capturer un handshake WPA2 sur « ${net.ssid} » (canal ${net.channel}) ? (lab uniquement)`)) return;
+      if (!confirm(`Capturer un handshake WPA2 sur « ${net.ssid} » (canal ${net.channel}) ?`)) return;
       const dur = 20;
       try {
         const { rid } = await sendCommand(state.deviceId, "handshake", {
@@ -217,7 +216,7 @@ export async function showNetwork(mac, type, ctx) {
         openJobConsole({
           job: "handshake",
           title: `Handshake — ${net.ssid}`,
-          subtitle: "Capture WPA2 M1+M2 (Hashcat 22000) · usage laboratoire",
+          subtitle: "Capture WPA2 M1+M2 (Hashcat 22000)",
           device: state.deviceId,
           rid,
           fields: [
