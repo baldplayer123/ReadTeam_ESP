@@ -91,13 +91,14 @@ function setState(kind, text) {
   chip.querySelector(".txt").textContent = `${cur.title} — ${text}`;
   if (kind === "ok" || kind === "bad") {
     cur.ended = true;
+    cur.endedAt = Date.now();
     modal.querySelector("#job-stop").disabled = true;
     modal.querySelector("#job-dismiss").disabled = false;
     clearInterval(timer);
     timer = null;
     clearInterval(pollTimer);
     pollTimer = null;
-    const s = Math.floor((Date.now() - cur.started) / 1000);
+    const s = Math.floor((cur.endedAt - cur.started) / 1000);
     modal.querySelector("#job-timer").textContent =
       `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
     notify();
@@ -206,7 +207,7 @@ export function reopenJobConsole() {
   chip.hidden = false;
   modal.hidden = false;
   if (cur.ended) {
-    const s = Math.floor((Date.now() - cur.started) / 1000);
+    const s = Math.floor(((cur.endedAt || Date.now()) - cur.started) / 1000);
     modal.querySelector("#job-timer").textContent =
       `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
   } else {

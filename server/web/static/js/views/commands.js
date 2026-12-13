@@ -188,6 +188,24 @@ export function mount(root, ctx) {
       document.getElementById("cm-log").prepend(logLine("bad", ackSummary(p), `${a.device} · ${clock(a.received_at)}`));
       return;
     }
+    // Solde la ligne « en attente » correspondant à cet acquittement.
+    if (a.rid != null) {
+      const li = pending.get(a.rid);
+      if (li) {
+        if (p.state === "pending") {
+          // Travail long : on affiche « en cours » et on neutralise le timeout 30 s.
+          li.dataset.long = "1";
+          li.className = "log-line wait";
+          li.querySelector(".ic").textContent = "…";
+          li.querySelector(".sub").textContent = "en cours";
+        } else {
+          li.className = `log-line ${ok ? "ok" : "bad"}`;
+          li.querySelector(".ic").textContent = ok ? "✔" : "✘";
+          li.querySelector(".sub").textContent = `${a.device} · ${ok ? "ok" : "erreur"}`;
+          pending.delete(a.rid);
+        }
+      }
+    }
     if (p.cmd === "job") {
       for (const [rid, li] of pending) {
         if (li.dataset.cmd === p.job) {
@@ -215,7 +233,7 @@ export function mount(root, ctx) {
       li.querySelector(".txt").textContent = `${cmd} → ${state.deviceId} (rid ${rid})`;
       pending.set(rid, li);
       setTimeout(() => {
-        if (pending.get(rid) === li) {
+        if (pending.get(rid) === li && !li.dataset.long) {
           pending.delete(rid);
           li.className = "log-line bad";
           li.querySelector(".ic").textContent = "✘";
@@ -251,7 +269,7 @@ export function mount(root, ctx) {
   const evilBtn = root.querySelector("#cm-evil-run");
   function syncEvilButton() {
     const st = jobConsoleState();
-    if (st.exists && !st.ended) {
+    if (st.exists && !st.ended && st.job === "evil") {
       evilBtn.textContent = "Ouvrir le suivi";
       evilBtn.classList.remove("danger");
       evilBtn.classList.add("primary");
@@ -277,7 +295,7 @@ export function mount(root, ctx) {
   }
   evilBtn.addEventListener("click", async () => {
     const st = jobConsoleState();
-    if (st.exists && !st.ended) {            // travail en cours : on ouvre le suivi, pas de relance
+    if (st.exists && !st.ended && st.job === "evil") {  // suivi Evil Twin en cours : on l'ouvre, pas de relance
       reopenJobConsole();
       return;
     }
@@ -286,6 +304,7 @@ export function mount(root, ctx) {
     if (!ssid) return toast({ title: "SSID cible manquant", kind: "warn" });
     if (!confirm(`Lancer l'Evil Twin sur « ${ssid} » ? (lab uniquement)`)) return;
     const rid = await send("evil", { ssid, dur });
+    if (rid == null) return;
     openJobConsole({
       job: "evil",
       title: `Evil Twin — ${ssid}`,
