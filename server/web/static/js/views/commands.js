@@ -18,9 +18,30 @@ export function mount(root, ctx) {
           </div>
           <div class="row">
             <input id="cm-interval" type="number" min="0" max="3600" step="30" placeholder="intervalle (s)" style="flex:1">
-            <button class="btn" data-cmd="interval">Appliquer</button>
+            <select id="cm-passes" title="Passes Wi-Fi par session">
+              <option value="1">1 passe</option>
+              <option value="2" selected>2 passes</option>
+              <option value="3">3 passes</option>
+            </select>
+            <select id="cm-ble" title="Durée du scan BLE par session">
+              <option value="0">BLE off</option>
+              <option value="3000">BLE 3 s</option>
+              <option value="5000">BLE 5 s</option>
+              <option value="10000" selected>BLE 10 s</option>
+              <option value="20000">BLE 20 s</option>
+            </select>
+            <label class="check pill" for="cm-passive" title="Aucune émission : Wi-Fi et BLE en écoute passive">
+              <input type="checkbox" id="cm-passive"> Écoute passive
+            </label>
+            <button class="btn" data-cmd="config">Appliquer</button>
           </div>
-          <p class="muted small">0 = continu, sinon 60 à 3600 s.</p>
+          <div class="row">
+            <span class="muted small">Présets :</span>
+            <button class="btn sm" data-preset="fixed">Fixe (300 s)</button>
+            <button class="btn sm" data-preset="mobile">Mobile continu</button>
+            <button class="btn sm" data-preset="stealth">Furtif passif</button>
+          </div>
+          <p class="muted small">0 = continu, sinon 60 à 3600 s · 1 à 3 passes Wi-Fi · BLE 0 (aucun) ou 3000 à 20000 ms · « Écoute passive » supprime toute émission. Les réglages sont sauvegardés en NVS et relus au démarrage.</p>
         </div>
       </div>
       <div class="card">
@@ -124,6 +145,51 @@ export function mount(root, ctx) {
   let lastN = 0;
   let recent = [];          // réseaux Wi-Fi vus récemment (pour les sélecteurs)
 
+  // Présets de session : intervalles et durées mesurés (F8, F9, F10).
+  const PRESETS = {
+    fixed:   { interval: 300, wifi_passes: 2, ble_ms: 10000, passive_only: false },
+    mobile:  { interval: 0, wifi_passes: 1, ble_ms: 5000, passive_only: false },
+    stealth: { interval: 600, wifi_passes: 2, ble_ms: 5000, passive_only: true },
+  };
+
+  function setBle(ms) {
+    const sel = root.querySelector("#cm-ble");
+    const v = Number(ms);
+    if (![...sel.options].some((o) => Number(o.value) === v)) {
+      sel.insertAdjacentHTML("beforeend", `<option value="${v}">BLE ${v / 1000} s</option>`);
+    }
+    sel.value = String(v);
+  }
+
+  // Réglages actuellement affichés (intervalle vide = inchangé).
+  function readCfg() {
+    const s = root.querySelector("#cm-interval").value.trim();
+    return {
+      ...(s === "" ? {} : { s: Number(s) }),
+      wifi_passes: Number(root.querySelector("#cm-passes").value),
+      ble_ms: Number(root.querySelector("#cm-ble").value),
+      passive_only: root.querySelector("#cm-passive").checked,
+    };
+  }
+
+  // Recopie l'état connu du module (champ "config" d'app_status_json) dans le formulaire.
+  function fillCfg(st) {
+    if (!st) return;
+    const iv = root.querySelector("#cm-interval");
+    if (st.interval != null && iv.value === "") iv.value = String(st.interval);
+    if (st.wifi_passes != null) root.querySelector("#cm-passes").value = String(st.wifi_passes);
+    if (st.ble_ms != null) setBle(st.ble_ms);
+    if (st.passive_only != null) root.querySelector("#cm-passive").checked = !!st.passive_only;
+  }
+
+  fillCfg((state.summary?.devices || []).find((d) => d.id === state.deviceId)?.state);
+
+  // Tant que l'utilisateur n'a rien modifié, le formulaire suit l'état connu du module.
+  let cfgTouched = false;
+  root.querySelectorAll("#cm-interval, #cm-passes, #cm-ble, #cm-passive")
+    .forEach((el) => el.addEventListener("change", () => { cfgTouched = true; }));
+  const cfgState = (id) => (state.summary?.devices || []).find((d) => d.id === id)?.state;
+
   function fillSelect(id, entries, placeholder) {
     const sel = document.getElementById(id);
     if (!sel) return;
@@ -175,6 +241,11 @@ export function mount(root, ctx) {
   function ackSummary(p) {
     if (p.cmd === "capture") return `capture ${p.ssid} : ${p.user} / ${p.pass}`;
     if (p.cmd === "job") return `travail ${p.job} ${p.ok === false ? "en erreur : " + (p.err || "?") : "terminé"}`;
+    if (p.cmd === "config") {
+      const iv = p.interval == null ? "?" : p.interval === 0 ? "continu" : `${p.interval} s`;
+      return `config : ${iv} · ${p.wifi_passes ?? "?"} passe(s) · BLE ${p.ble_ms ? `${p.ble_ms} ms` : "off"}` +
+        `${p.passive_only ? " · passif" : ""}`;
+    }
     return `${p.cmd || "?"}${p.s != null ? " = " + p.s : ""}${p.err ? " — " + p.err : ""}`;
   }
 
@@ -220,6 +291,9 @@ export function mount(root, ctx) {
         }
       }
     }
+    if (p.cmd === "config" && ok) {
+      fillCfg(p);                                       // valeurs réellement retenues
+    }
     toast({ title: ok ? "Acquittement reçu" : "Commande en erreur", sub: `${a.device} — ${ackSummary(p)}`, kind: ok ? "ok" : "bad", ttl: 4000 });
   }
 
@@ -255,7 +329,9 @@ export function mount(root, ctx) {
   /* ----------------------------- actions ----------------------------- */
   root.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => {
     const cmd = b.dataset.cmd;
-    if (cmd === "interval") {
+    if (cmd === "config") {
+      send("config", readCfg());
+    } else if (cmd === "interval") {
       const v = root.querySelector("#cm-interval").value;
       if (v === "") return toast({ title: "Intervalle manquant", kind: "warn" });
       send("interval", { s: Number(v) });
@@ -267,6 +343,17 @@ export function mount(root, ctx) {
     } else {
       send(cmd);
     }
+  }));
+
+  // Présets : remplissent le formulaire puis appliquent (une seule commande "config").
+  root.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+    const p = PRESETS[b.dataset.preset];
+    if (!p) return;
+    root.querySelector("#cm-interval").value = String(p.interval);
+    root.querySelector("#cm-passes").value = String(p.wifi_passes);
+    setBle(p.ble_ms);
+    root.querySelector("#cm-passive").checked = p.passive_only;
+    send("config", { s: p.interval, wifi_passes: p.wifi_passes, ble_ms: p.ble_ms, passive_only: p.passive_only });
   }));
 
   const evilBtn = root.querySelector("#cm-evil-run");
@@ -403,6 +490,7 @@ export function mount(root, ctx) {
 
   const offAck = on("ack", renderAck);
   const offSum = on("summary", renderCounts);
+  const offSumCfg = on("summary", () => { if (!cfgTouched) fillCfg(cfgState(state.deviceId)); });
   const offJob = on("jobconsole", syncEvilButton);
   const reloadRecent = debounce(loadRecent, 600);
   const offNet = on("net", reloadRecent);
@@ -420,5 +508,5 @@ export function mount(root, ctx) {
     } catch { /* ignore */ }
   }, 6000);
 
-  return { destroy() { offAck(); offSum(); offJob(); offNet(); offSess(); clearInterval(poll); }, refresh: loadHistory };
+  return { destroy() { offAck(); offSum(); offSumCfg(); offJob(); offNet(); offSess(); clearInterval(poll); }, refresh: loadHistory };
 }

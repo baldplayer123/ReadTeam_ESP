@@ -63,6 +63,7 @@ export function mount(root, ctx) {
               <dt>Uptime</dt><dd>${st.up_s != null ? `${Math.floor(st.up_s / 3600)} h ${Math.floor((st.up_s % 3600) / 60)} min` : "—"}</dd>
               <dt>Travail radio</dt><dd>${st.radio ? esc(st.radio) : "aucun"}</dd>
               <dt>Intervalle</dt><dd>${st.interval === 0 ? "continu" : st.interval != null ? `${esc(st.interval)} s` : "—"}</dd>
+              <dt>Scan</dt><dd>${st.wifi_passes != null ? `${esc(st.wifi_passes)} passe(s) Wi-Fi` : "—"} · ${st.ble_ms ? `BLE ${esc(st.ble_ms)} ms` : "BLE off"}${st.passive_only ? " · passif" : ""}</dd>
               <dt>Session file</dt><dd>${st.queue != null ? `${esc(st.queue)} en attente · ${esc(st.sent ?? 0)} envoyées${st.dropped ? ` · ${esc(st.dropped)} perdues` : ""}` : "—"}</dd>
               <dt>GNSS</dt><dd>${fix == null ? "—" : fix < 0 ? "jamais de position" : `dernier fix ${esc(fixTxt)}`}</dd>
             </dl>

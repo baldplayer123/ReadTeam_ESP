@@ -104,20 +104,25 @@ esp_err_t ble_scan_init(void)
         return ESP_ERR_TIMEOUT;
     }
     s_ready = true;
-    ESP_LOGI(TAG, "prêt (1M%s, scan %s, observateur seul)", BLE_CODED ? " + Coded" : "", BLE_PASSIVE ? "passif" : "actif");
+    ESP_LOGI(TAG, "prêt (1M%s, observateur seul)", BLE_CODED ? " + Coded" : "");
     return ESP_OK;
 }
 
-int ble_scan_run(ble_obs_t *out, int max, int duration_ms, int64_t t0_us, uint16_t *ignored)
+int ble_scan_run(ble_obs_t *out, int max, int duration_ms, int64_t t0_us, bool passive,
+                 uint16_t *ignored)
 {
     *ignored = 0;
     if (!s_ready) {
         ESP_LOGE(TAG, "ble_scan_init() non appelé");
         return -1;
     }
+    if (duration_ms < BLE_MS_MIN || duration_ms > BLE_MS_MAX) {
+        ESP_LOGE(TAG, "durée %d ms hors bornes (%d..%d)", duration_ms, BLE_MS_MIN, BLE_MS_MAX);
+        return -1;
+    }
     // Unités de 0,625 ms : 160 = 100 ms. Sur deux PHY, le contrôleur alterne : 50 ms chacun.
-    struct ble_gap_ext_disc_params p1m = {.itvl = 160, .window = BLE_CODED ? 80 : 160, .passive = BLE_PASSIVE};
-    struct ble_gap_ext_disc_params coded = {.itvl = 160, .window = 80, .passive = BLE_PASSIVE};
+    struct ble_gap_ext_disc_params p1m = {.itvl = 160, .window = BLE_CODED ? 80 : 160, .passive = passive};
+    struct ble_gap_ext_disc_params coded = {.itvl = 160, .window = 80, .passive = passive};
     s_out = out;
     s_max = max;
     s_n = 0;
@@ -142,7 +147,7 @@ int ble_scan_run(ble_obs_t *out, int max, int duration_ms, int64_t t0_us, uint16
     }
     *ignored = s_ignored;
     ESP_LOGI(TAG, "scan %s : %d appareils, %" PRIu32 " rapports, %u rapports ignorés (table pleine), %lld ms",
-             BLE_PASSIVE ? "passif" : "actif", s_n, s_reports, s_ignored,
+             passive ? "passif" : "actif", s_n, s_reports, s_ignored,
              (long long)((esp_timer_get_time() - t) / 1000));
     return s_n;
 }

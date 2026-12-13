@@ -119,6 +119,19 @@ def add_ack(device, payload):
                           (device, rid if isinstance(rid, int) else None, json.dumps(payload), now))
         if isinstance(payload, dict) and payload.get("cmd") == "status" and payload.get("ok"):
             _db.execute("UPDATE devices SET state = ?, state_at = ? WHERE id = ?", (json.dumps(payload), now, device))
+        elif isinstance(payload, dict) and payload.get("cmd") == "config" and payload.get("ok"):
+            # réglages appliqués : la fiche module suit sans attendre un "status"
+            row = _db.execute("SELECT state FROM devices WHERE id = ?", (device,)).fetchone()
+            st = {}
+            if row is not None and row["state"]:
+                try:
+                    st = json.loads(row["state"])
+                except ValueError:
+                    st = {}
+            for k in ("interval", "wifi_passes", "ble_ms", "passive_only"):
+                if k in payload:
+                    st[k] = payload[k]
+            _db.execute("UPDATE devices SET state = ? WHERE id = ?", (json.dumps(st), device))
         elif isinstance(payload, dict) and payload.get("cmd") in ("job", "pmkid", "handshake"):
             # Fin d'un travail : la fiche module ne doit plus afficher "radio": "evil".
             # L'ack pmkid (ou handshake) arrive juste avant l'ack de fin et peut rester le dernier reçu.

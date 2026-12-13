@@ -77,16 +77,22 @@
 
 // --- scan Wi-Fi (F8) ---
 #define WIFI_COUNTRY         "FR"
-#define WIFI_SCAN_PASSES     2
+#define WIFI_SCAN_PASSES     2          // défaut ; modifiable à distance (F13, 1..3)
+#define WIFI_PASSES_MIN      1
+#define WIFI_PASSES_MAX      3
 #define WIFI_ACTIVE_MIN_MS   30
 #define WIFI_ACTIVE_MAX_MS   120
 #define WIFI_PASSIVE_MS      200
 #define WIFI_PASSIVE_EVERY   5          // 1 passe passive toutes les N sessions
 
 // --- scan BLE (F9) ---
-#define BLE_SCAN_MS          10000
-#define BLE_PASSIVE          0          // 1 = scan passif
+#define BLE_SCAN_MS          10000      // défaut ; modifiable à distance (F13, 0 ou 3000..20000)
+#define BLE_MS_MIN           3000       // 0 = pas de scan BLE
+#define BLE_MS_MAX           20000
 #define BLE_CODED            1          // 1 = ajoute le PHY Coded (longue portee)
+
+// --- écoute passive (F8, F9, F13) ---
+#define SCAN_PASSIVE_ONLY    0          // défaut ; 1 = aucune émission : Wi-Fi et BLE passifs
 
 // --- file / messages / commandes (F12, F13) ---
 #define MSG_MAX_BYTES        4096       // un message WiGLE ≈ 30 lignes

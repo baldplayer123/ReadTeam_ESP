@@ -22,12 +22,33 @@
 static const char *TAG = "session";
 
 static TaskHandle_t s_task;
-static volatile uint32_t s_interval_s = SCAN_INTERVAL_S;      // F13 : relu des réglages (NVS "cfg")
-static volatile bool s_dirty;                                 // intervalle changé, à sauvegarder
+// F13 : réglages relus de NVS "cfg", valeurs de démarrage dans app_config.h.
+static volatile uint32_t s_interval_s = SCAN_INTERVAL_S;
+static volatile uint8_t  s_wifi_passes = WIFI_SCAN_PASSES;
+static volatile uint16_t s_ble_ms = BLE_SCAN_MS;
+static volatile bool     s_passive_only = SCAN_PASSIVE_ONLY;
+static volatile bool     s_dirty;                             // réglages changés, à sauvegarder
 
 static bool interval_ok(uint32_t s)
 {
     return s == 0 || (s >= 60 && s <= 3600);
+}
+
+static bool passes_ok(uint32_t p)
+{
+    return p >= WIFI_PASSES_MIN && p <= WIFI_PASSES_MAX;
+}
+
+static bool ble_ms_ok(uint32_t ms)
+{
+    return ms == 0 || (ms >= BLE_MS_MIN && ms <= BLE_MS_MAX);
+}
+
+static void settings_log(void)
+{
+    ESP_LOGI(TAG, "réglages : intervalle %" PRIu32 " s%s, %u passe(s) Wi-Fi, BLE %u ms%s, %s", s_interval_s,
+             s_interval_s ? "" : " (continu)", s_wifi_passes, s_ble_ms, s_ble_ms ? "" : " (aucun)",
+             s_passive_only ? "écoute passive" : "actif");
 }
 
 // F13-03 : réglages persistants, namespace "cfg". Lus dans session_start() (tâche main), écrits
@@ -36,41 +57,82 @@ static bool interval_ok(uint32_t s)
 static void settings_load(void)
 {
     nvs_handle_t h;
-    uint32_t v;
+    uint32_t u32;
+    uint16_t u16;
+    uint8_t u8;
     if (nvs_open("cfg", NVS_READONLY, &h) != ESP_OK) {
-        ESP_LOGI(TAG, "aucun réglage sauvegardé : intervalle par défaut %" PRIu32 " s", s_interval_s);
-        return;                                                 // premier démarrage : rien à lire
+        ESP_LOGI(TAG, "aucun réglage sauvegardé");
+        settings_log();                                         // premier démarrage : tout par défaut
+        return;
     }
-    if (nvs_get_u32(h, "interval", &v) == ESP_OK) {
-        if (interval_ok(v)) {
-            s_interval_s = v;
-            ESP_LOGI(TAG, "intervalle sauvegardé : %" PRIu32 " s%s", v, v ? "" : " (continu)");
+    if (nvs_get_u32(h, "interval", &u32) == ESP_OK) {
+        if (interval_ok(u32)) {
+            s_interval_s = u32;
         } else {
-            ESP_LOGW(TAG, "intervalle stocké invalide (%" PRIu32 "), défaut %d s", v, SCAN_INTERVAL_S);
+            ESP_LOGW(TAG, "intervalle stocké invalide (%" PRIu32 "), défaut %d s", u32, SCAN_INTERVAL_S);
         }
     }
+    if (nvs_get_u8(h, "wifi_passes", &u8) == ESP_OK) {
+        if (passes_ok(u8)) {
+            s_wifi_passes = u8;
+        } else {
+            ESP_LOGW(TAG, "passes stockées invalides (%u), défaut %d", u8, WIFI_SCAN_PASSES);
+        }
+    }
+    if (nvs_get_u16(h, "ble_ms", &u16) == ESP_OK) {
+        if (ble_ms_ok(u16)) {
+            s_ble_ms = u16;
+        } else {
+            ESP_LOGW(TAG, "durée BLE stockée invalide (%u ms), défaut %d ms", u16, BLE_SCAN_MS);
+        }
+    }
+    if (nvs_get_u8(h, "passive", &u8) == ESP_OK) {
+        s_passive_only = u8 != 0;
+    }
     nvs_close(h);
+    settings_log();
 }
 
-// Appelée par scan_task : écrit l'intervalle s'il a changé depuis la dernière sauvegarde (usure).
+// Appelée par scan_task : écrit les réglages changés depuis la dernière sauvegarde (usure).
 static void settings_save_if_dirty(void)
 {
     if (!s_dirty) {
         return;
     }
     s_dirty = false;
-    uint32_t v = s_interval_s, old = UINT32_MAX;
+    uint32_t interval = s_interval_s, old32 = UINT32_MAX;
+    uint16_t ble = s_ble_ms, old16 = UINT16_MAX;
+    uint8_t passes = s_wifi_passes, passive = s_passive_only ? 1 : 0, old8 = UINT8_MAX;
     nvs_handle_t h;
     if (nvs_open("cfg", NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(TAG, "intervalle non sauvegardé (NVS)");
+        ESP_LOGW(TAG, "réglages non sauvegardés (NVS)");
         return;
     }
-    if (nvs_get_u32(h, "interval", &old) != ESP_OK || old != v) {
-        if (nvs_set_u32(h, "interval", v) == ESP_OK && nvs_commit(h) == ESP_OK) {
-            ESP_LOGI(TAG, "intervalle %" PRIu32 " s sauvegardé", v);
-        } else {
-            ESP_LOGW(TAG, "intervalle non sauvegardé");
+    bool ok = true;
+    if (nvs_get_u32(h, "interval", &old32) != ESP_OK || old32 != interval) {
+        if (nvs_set_u32(h, "interval", interval) != ESP_OK) {
+            ok = false;
         }
+    }
+    if (nvs_get_u8(h, "wifi_passes", &old8) != ESP_OK || old8 != passes) {
+        if (nvs_set_u8(h, "wifi_passes", passes) != ESP_OK) {
+            ok = false;
+        }
+    }
+    if (nvs_get_u16(h, "ble_ms", &old16) != ESP_OK || old16 != ble) {
+        if (nvs_set_u16(h, "ble_ms", ble) != ESP_OK) {
+            ok = false;
+        }
+    }
+    if (nvs_get_u8(h, "passive", &old8) != ESP_OK || old8 != passive) {
+        if (nvs_set_u8(h, "passive", passive) != ESP_OK) {
+            ok = false;
+        }
+    }
+    if (ok && nvs_commit(h) == ESP_OK) {
+        ESP_LOGI(TAG, "réglages sauvegardés (NVS \"cfg\")");
+    } else {
+        ESP_LOGW(TAG, "réglages non sauvegardés");
     }
     nvs_close(h);
 }
@@ -131,22 +193,29 @@ static void run_session(void)
         time_set_utc(s->fix[0].utc);                            // F10-10
     }
 
-    bool passive = WIFI_PASSIVE_EVERY > 0 && s->id % WIFI_PASSIVE_EVERY == 0;   // F8-07
-    s->wifi_count = (int16_t)wifi_scan_run(s->wifi, WIFI_MAX, t0, passive, &s->wifi_ignored);
+    bool passive_last = WIFI_PASSIVE_EVERY > 0 && s->id % WIFI_PASSIVE_EVERY == 0;   // F8-07
+    session_cfg_t cfg;
+    session_get_config(&cfg);                                   // copie : réglages stables pendant la session
+    bool passive = cfg.passive_only || passive_last;
+    s->wifi_count = (int16_t)wifi_scan_run(s->wifi, WIFI_MAX, t0, cfg.wifi_passes, cfg.passive_only,
+                                           passive_last, &s->wifi_ignored);
     esp_task_wdt_reset();
     gps_read(&s->fix[1], 0);                                    // GNSS chaud : une seule requête
     s->fix_t_off[1] = secs(t0);
 
-    s->ble_count = (int16_t)ble_scan_run(s->ble, BLE_MAX, BLE_SCAN_MS, t0, &s->ble_ignored);
+    if (cfg.ble_ms > 0) {                                       // F13 : 0 = pas de scan BLE
+        s->ble_count = (int16_t)ble_scan_run(s->ble, BLE_MAX, cfg.ble_ms, t0, cfg.passive_only,
+                                             &s->ble_ignored);
+    }
     esp_task_wdt_reset();
     gps_read(&s->fix[2], 0);
     s->fix_t_off[2] = secs(t0);
     s->duration_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
 
-    ESP_LOGI(TAG, "#%" PRIu32 " fix %d%d%d | %d Wi-Fi (+%u ign.)%s | %d BLE (+%u ign.) | %" PRIu32 " ms%s", s->id,
+    ESP_LOGI(TAG, "#%" PRIu32 " fix %d%d%d | %d Wi-Fi (+%u ign.)%s | %d BLE (+%u ign.)%s | %" PRIu32 " ms%s", s->id,
              s->fix[0].valid, s->fix[1].valid, s->fix[2].valid, s->wifi_count, s->wifi_ignored,
-             passive ? " passif" : "", s->ble_count, s->ble_ignored, s->duration_ms,
-             s->time_valid ? "" : " | heure invalide (t = 0)");
+             passive ? " passif" : "", s->ble_count, s->ble_ignored, cfg.ble_ms > 0 ? "" : " (aucun)",
+             s->duration_ms, s->time_valid ? "" : " | heure invalide (t = 0)");
     if (s->duration_ms > SESSION_MAX_MS) {
         ESP_LOGW(TAG, "#%" PRIu32 " : %" PRIu32 " ms, au-delà du budget de %d ms", s->id, s->duration_ms,
                  SESSION_MAX_MS);
@@ -207,7 +276,7 @@ esp_err_t session_start(void)
     if (ok != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "scan_task démarrée, intervalle %" PRIu32 " s%s", s_interval_s, s_interval_s ? "" : " (continu)");
+    ESP_LOGI(TAG, "scan_task démarrée");
     return ESP_OK;
 }
 
@@ -218,21 +287,46 @@ void session_request_now(void)
     }
 }
 
+esp_err_t session_set_config(const session_cfg_t *c)
+{
+    if (c == NULL || !interval_ok(c->interval_s) || !passes_ok(c->wifi_passes) || !ble_ms_ok(c->ble_ms)) {
+        ESP_LOGW(TAG, "réglages refusés : intervalle 0 ou 60..3600 s, %d..%d passes, BLE 0 ou %d..%d ms",
+                 WIFI_PASSES_MIN, WIFI_PASSES_MAX, BLE_MS_MIN, BLE_MS_MAX);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (c->interval_s != s_interval_s || c->wifi_passes != s_wifi_passes || c->ble_ms != s_ble_ms ||
+        c->passive_only != s_passive_only) {
+        s_interval_s = c->interval_s;
+        s_wifi_passes = c->wifi_passes;
+        s_ble_ms = c->ble_ms;
+        s_passive_only = c->passive_only;
+        s_dirty = true;                                         // sauvegardé par scan_task (F13-03)
+        settings_log();
+    }
+    if (s_task != NULL) {
+        xTaskNotify(s_task, NOTIF_RECONF, eSetBits);             // échéance recalculée, pas d'attente
+    }
+    return ESP_OK;
+}
+
+void session_get_config(session_cfg_t *c)
+{
+    c->interval_s = s_interval_s;
+    c->wifi_passes = s_wifi_passes;
+    c->ble_ms = s_ble_ms;
+    c->passive_only = s_passive_only;
+}
+
 esp_err_t session_set_interval(uint32_t s)
 {
     if (!interval_ok(s)) {
         ESP_LOGW(TAG, "intervalle %" PRIu32 " s refusé (0 ou 60..3600)", s);
         return ESP_ERR_INVALID_ARG;
     }
-    if (s != s_interval_s) {
-        s_interval_s = s;
-        s_dirty = true;                                         // sauvegardé par scan_task (F13-03)
-    }
-    if (s_task != NULL) {
-        xTaskNotify(s_task, NOTIF_RECONF, eSetBits);
-    }
-    ESP_LOGI(TAG, "intervalle %" PRIu32 " s%s", s, s ? "" : " (continu)");
-    return ESP_OK;
+    session_cfg_t c;
+    session_get_config(&c);
+    c.interval_s = s;
+    return session_set_config(&c);
 }
 
 uint32_t session_get_interval(void)

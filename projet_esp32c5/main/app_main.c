@@ -464,9 +464,9 @@ static void radio_loop_task(void *arg)
     for (int k = 1; k <= CONFIG_APP_F9_SCAN_COUNT; k++) {
         uint16_t ign_w = 0, ign_b = 0;
         int64_t t0 = esp_timer_get_time();
-        int nw = wifi_scan_run(w, WIFI_MAX, t0, false, &ign_w);
+        int nw = wifi_scan_run(w, WIFI_MAX, t0, WIFI_SCAN_PASSES, false, false, &ign_w);
         int64_t tb = esp_timer_get_time();
-        int nb = ble_scan_run(b, BLE_MAX, BLE_SCAN_MS, t0, &ign_b);
+        int nb = ble_scan_run(b, BLE_MAX, BLE_SCAN_MS, t0, false, &ign_b);
         uint32_t ms_b = (uint32_t)((esp_timer_get_time() - tb) / 1000);
         if (nw < 0 || nb < 0) {
             errors++;
@@ -555,7 +555,7 @@ static void wifi_loop_task(void *arg)
         uint16_t ign = 0;
         bool passive = (k % WIFI_PASSIVE_EVERY) == 0;
         int64_t t0 = esp_timer_get_time();
-        int n = wifi_scan_run(t, WIFI_MAX, t0, passive, &ign);
+        int n = wifi_scan_run(t, WIFI_MAX, t0, WIFI_SCAN_PASSES, false, passive, &ign);
         uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
         if (n < 0) {
             errors++;
@@ -754,6 +754,35 @@ static void f1_reset_test(void)
 }
 #endif
 
+// F13 : entier JSON exact (60.5, -1, "60" refusés). Champ absent : valeur courante conservée.
+static bool json_u32(const cJSON *req, const char *name, uint32_t *out)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(req, name);
+    if (v == NULL) {
+        return true;
+    }
+    if (!cJSON_IsNumber(v) || v->valuedouble < 0 || v->valuedouble > (double)UINT32_MAX ||
+        v->valuedouble != (double)(uint32_t)v->valuedouble) {
+        return false;
+    }
+    *out = (uint32_t)v->valuedouble;
+    return true;
+}
+
+// Champ booléen strict, absent = valeur courante conservée.
+static bool json_bool(const cJSON *req, const char *name, bool *out)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(req, name);
+    if (v == NULL) {
+        return true;
+    }
+    if (!cJSON_IsBool(v)) {
+        return false;
+    }
+    *out = cJSON_IsTrue(v);
+    return true;
+}
+
 // F13 : commandes reçues par MQTT. Tourne dans la tâche MQTT : actions instantanées seulement.
 static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
 {
@@ -773,6 +802,44 @@ static esp_err_t on_command(const char *cmd, const cJSON *req, cJSON *rep)
             return err;
         }
         cJSON_AddNumberToObject(rep, "s", session_get_interval());
+        return ESP_OK;
+    }
+    if (strcmp(cmd, "config") == 0) {
+        // Réglages de session (F13) : champs absents inchangés, tout ou rien.
+        session_cfg_t c;
+        uint32_t v;
+        session_get_config(&c);
+        if (!json_u32(req, "interval", &c.interval_s)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (json_u32(req, "wifi_passes", &v)) {
+            if (v > UINT8_MAX) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            c.wifi_passes = (uint8_t)v;
+        } else {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (json_u32(req, "ble_ms", &v)) {
+            if (v > UINT16_MAX) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            c.ble_ms = (uint16_t)v;
+        } else {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (!json_bool(req, "passive_only", &c.passive_only)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t err = session_set_config(&c);
+        if (err != ESP_OK) {
+            return err;
+        }
+        session_get_config(&c);                             // valeurs retenues
+        cJSON_AddNumberToObject(rep, "interval", c.interval_s);
+        cJSON_AddNumberToObject(rep, "wifi_passes", c.wifi_passes);
+        cJSON_AddNumberToObject(rep, "ble_ms", c.ble_ms);
+        cJSON_AddBoolToObject(rep, "passive_only", c.passive_only);
         return ESP_OK;
     }
     if (strcmp(cmd, "status") == 0) {

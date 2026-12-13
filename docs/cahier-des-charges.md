@@ -2644,9 +2644,9 @@ client.loop_forever()
 
 | ID | Exigence | Niveau | Vérif. |
 | --- | --- | --- | --- |
-| F13-01 | Commandes `scan`, `interval` (`s` entier), `status` ; réponse sur `ack` en moins de 2 s avec `ok`, `cmd` et l'éventuel `rid` recopié. | DOIT | T |
+| F13-01 | Commandes `scan`, `interval` (`s` entier), `config` (réglages de session), `status` ; réponse sur `ack` en moins de 2 s avec `ok`, `cmd` et l'éventuel `rid` recopié. | DOIT | T |
 | F13-02 | JSON invalide → `{"ok":false,"err":"json"}` ; commande inconnue → `err: "unknown"` ; valeur hors bornes → `err: "range"`, sans aucun changement. | DOIT | T |
-| F13-03 | L'intervalle accepté est écrit en NVS (seulement s'il change) et relu au démarrage ; une valeur stockée invalide est remplacée par la valeur par défaut avec un W. | DOIT | T |
+| F13-03 | Les réglages acceptés (`interval`, `wifi_passes`, `ble_ms`, `passive_only`) sont écrits en NVS (seulement s'ils changent) et relus au démarrage ; une valeur stockée invalide est remplacée par la valeur par défaut avec un W. | DOIT | T |
 | F13-04 | Le traitement d'une commande ne bloque pas la tâche MQTT : aucune commande AT, aucune attente (< 50 ms). | DOIT | T |
 | F13-05 | Messages retenus, fragmentés ou de plus de 512 o ignorés (W). | DOIT | T |
 | F13-06 | `cloud` ne dépend pas de `session` : `main` fournit le traitement par `cloud_set_command_handler()`. | DOIT | I |
@@ -2661,6 +2661,8 @@ client.loop_forever()
 | `{"cmd":"scan","rid":7}` | Notification `NOTIF_SCAN_NOW` | `{"rid":7,"cmd":"scan","ok":true}` |
 | `{"cmd":"interval","s":60}` | `session_set_interval(60)`, sauvegarde NVS | `{"cmd":"interval","s":60,"ok":true}` |
 | `{"cmd":"interval","s":5}` | Aucun | `{"cmd":"interval","ok":false,"err":"range"}` |
+| `{"cmd":"config","s":0,"wifi_passes":1,"ble_ms":5000,"passive_only":false}` | `session_set_config()` (champs absents inchangés, tout ou rien), sauvegarde NVS | `{"cmd":"config","interval":0,"wifi_passes":1,"ble_ms":5000,"passive_only":false,"ok":true}` |
+| `{"cmd":"config","wifi_passes":4}` | Aucun | `{"cmd":"config","ok":false,"err":"range"}` |
 | `{"cmd":"status"}` | Aucun | État complet (F14) |
 | `{"cmd":"reboot"}` | Aucun | `{"cmd":"reboot","ok":false,"err":"unknown"}` |
 

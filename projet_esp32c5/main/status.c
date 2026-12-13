@@ -46,6 +46,11 @@ void app_status_json(cJSON *r)
     cJSON_AddNumberToObject(r, "ppp_restarts", ppp);
     cJSON_AddNumberToObject(r, "modem_resets", hw);
     cJSON_AddNumberToObject(r, "interval", session_get_interval());
+    session_cfg_t c;
+    session_get_config(&c);
+    cJSON_AddNumberToObject(r, "wifi_passes", c.wifi_passes);
+    cJSON_AddNumberToObject(r, "ble_ms", c.ble_ms);
+    cJSON_AddBoolToObject(r, "passive_only", c.passive_only);
     cJSON_AddNumberToObject(r, "queue", q.queued);
     cJSON_AddNumberToObject(r, "sent", q.sent);
     cJSON_AddNumberToObject(r, "dropped", q.dropped);

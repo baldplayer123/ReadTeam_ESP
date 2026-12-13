@@ -229,7 +229,8 @@ static esp_err_t one_pass(bool passive, wifi_obs_t *out, int max, int *n, int64_
     return ESP_OK;
 }
 
-int wifi_scan_run(wifi_obs_t *out, int max, int64_t t0_us, bool passive_last, uint16_t *ignored)
+int wifi_scan_run(wifi_obs_t *out, int max, int64_t t0_us, int passes, bool passive_only,
+                  bool passive_last, uint16_t *ignored)
 {
     int n = 0, ok = 0;
     *ignored = 0;
@@ -237,8 +238,12 @@ int wifi_scan_run(wifi_obs_t *out, int max, int64_t t0_us, bool passive_last, ui
         ESP_LOGE(TAG, "wifi_scan_init() non appelé");
         return -1;
     }
-    for (int p = 0; p < WIFI_SCAN_PASSES; p++) {
-        bool passive = passive_last && p == WIFI_SCAN_PASSES - 1;
+    if (passes < WIFI_PASSES_MIN || passes > WIFI_PASSES_MAX) {
+        ESP_LOGE(TAG, "%d passes hors bornes (%d..%d)", passes, WIFI_PASSES_MIN, WIFI_PASSES_MAX);
+        return -1;
+    }
+    for (int p = 0; p < passes; p++) {
+        bool passive = passive_only || (passive_last && p == passes - 1);
         if (one_pass(passive, out, max, &n, t0_us, ignored) == ESP_OK) {
             ok++;
         }

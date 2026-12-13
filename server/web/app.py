@@ -173,13 +173,17 @@ def _rate_ok(device: str, limit: int = 8, window: float = 10.0) -> bool:
         return True
 
 
-ALLOWED_CMDS = ("scan", "interval", "status", "evil", "deauth", "pmkid", "handshake", "pause", "resume", "sta")
+ALLOWED_CMDS = ("scan", "interval", "config", "status", "evil", "deauth", "pmkid", "handshake",
+                "pause", "resume", "sta")
 
 
 class Command(BaseModel):
     device: str
     cmd: str
     s: int | None = None
+    wifi_passes: int | None = None
+    ble_ms: int | None = None
+    passive_only: bool | None = None
     dur: int | None = None
     ssid: str | None = None
     bssid: str | None = None
@@ -205,6 +209,24 @@ def command(c: Command):
         if c.s != 0 and not (60 <= c.s <= 3600):
             raise HTTPException(400, "intervalle hors bornes (0 ou 60–3600 s)")
         payload["s"] = c.s
+    elif c.cmd == "config":
+        # Réglages de session (F13) : au moins un champ, chacun dans ses bornes.
+        if c.s is None and c.wifi_passes is None and c.ble_ms is None and c.passive_only is None:
+            raise HTTPException(400, "aucun réglage fourni")
+        if c.s is not None:
+            if c.s != 0 and not (60 <= c.s <= 3600):
+                raise HTTPException(400, "intervalle hors bornes (0 ou 60–3600 s)")
+            payload["interval"] = c.s
+        if c.wifi_passes is not None:
+            if not (1 <= c.wifi_passes <= 3):
+                raise HTTPException(400, "passes Wi-Fi hors bornes (1–3)")
+            payload["wifi_passes"] = c.wifi_passes
+        if c.ble_ms is not None:
+            if c.ble_ms != 0 and not (3000 <= c.ble_ms <= 20000):
+                raise HTTPException(400, "durée BLE hors bornes (0 ou 3000–20000 ms)")
+            payload["ble_ms"] = c.ble_ms
+        if c.passive_only is not None:
+            payload["passive_only"] = c.passive_only
     elif c.cmd == "deauth":
         if not c.bssid or not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", c.bssid):
             raise HTTPException(400, "BSSID invalide (aa:bb:cc:dd:ee:ff)")
