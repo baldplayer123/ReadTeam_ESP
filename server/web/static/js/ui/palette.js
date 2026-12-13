@@ -1,4 +1,4 @@
-// Palette de commandes (Ctrl+K) : navigation, actions, recherche de réseaux.
+// Palette de commandes (Ctrl+K) : navigation, actions et recherche de réseaux.
 import { $, esc } from "./dom.js";
 import { getNetworks } from "../api.js";
 
@@ -15,12 +15,36 @@ const ICONS = {
   wifi: '<path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M8.5 16.1a6 6 0 0 1 7 0"/><circle cx="12" cy="20" r="1"/>',
 };
 
-const svg = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>`;
+const svg = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+
+// Raccourcis réellement actifs dans l'application (touches 1-6, S).
+const NAV = [
+  { route: "map", label: "Aller à la carte", icon: "map", key: "1", words: "navigation vue plan gps" },
+  { route: "networks", label: "Aller aux réseaux", icon: "networks", key: "2", words: "navigation vue wifi ble ssid" },
+  { route: "sessions", label: "Aller aux sessions", icon: "sessions", key: "3", words: "navigation vue historique" },
+  { route: "device", label: "Voir le module", icon: "device", key: "4", words: "navigation vue état esp32" },
+  { route: "stats", label: "Voir les statistiques", icon: "stats", key: "5", words: "navigation vue graphiques" },
+  { route: "commands", label: "Envoyer une commande", icon: "commands", key: "6", words: "navigation vue poste radio" },
+];
+
+const ACTIONS = [
+  { label: "Basculer le thème", icon: "theme", words: "clair sombre dark light apparence", run: (c) => c?.toggleTheme() },
+  { label: "Scanner maintenant", icon: "scan", key: "S", words: "scan wifi ble lancer", run: (c) => c?.scanNow() },
+  { label: "Exporter en CSV (WiGLE)", icon: "download", words: "export wigle csv télécharger", run: (c) => c?.exportCsv() },
+  { label: "Rafraîchir les données", icon: "sessions", words: "refresh recharger actualiser", run: (c) => c?.refresh() },
+];
 
 let controller = null;
 let items = [];
 let cursor = 0;
 let seq = 0;
+let lastFocus = null;
+
+/** Verrouille le défilement du document derrière la palette. */
+function lockScroll(on) {
+  document.documentElement.classList.toggle("palette-open", on);
+  document.body.classList.toggle("palette-open", on);
+}
 
 export function initPalette(actions) {
   controller = actions;
@@ -33,7 +57,7 @@ export function initPalette(actions) {
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (e.key === "Enter") { e.preventDefault(); run(items[cursor]); }
-    else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePalette(); }
   });
   backdrop.addEventListener("click", closePalette);
   list.addEventListener("click", (e) => {
@@ -41,7 +65,11 @@ export function initPalette(actions) {
     if (li) run(items[Number(li.dataset.i)]);
   });
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (paletteOpen()) closePalette();
+      else openPalette();
+    }
   });
 }
 
@@ -49,79 +77,160 @@ function debounceSearch() {
   let t;
   return () => {
     clearTimeout(t);
-    t = setTimeout(search, 160);
+    t = setTimeout(search, 140);
   };
+}
+
+/** Met en gras la sous-chaîne recherchée (texte toujours échappé). */
+function highlight(text, q) {
+  const value = String(text ?? "");
+  const needle = (q || "").toLowerCase();
+  if (!needle) return esc(value);
+  const lower = value.toLowerCase();
+  let out = "", from = 0;
+  for (;;) {
+    const at = lower.indexOf(needle, from);
+    if (at < 0) break;
+    out += esc(value.slice(from, at)) + `<mark>${esc(value.slice(at, at + needle.length))}</mark>`;
+    from = at + needle.length;
+  }
+  return out + esc(value.slice(from));
+}
+
+const matches = (item, q) => {
+  if (!q) return true;
+  const hay = `${item.label} ${item.hint || ""} ${item.words || ""}`.toLowerCase();
+  return hay.includes(q.toLowerCase());
+};
+
+function localGroups(q) {
+  const nav = NAV.map((n) => ({
+    label: n.label,
+    icon: n.icon,
+    key: n.key,
+    words: n.words,
+    run: () => { closePalette(); controller?.navigate(n.route); },
+  })).filter((i) => matches(i, q));
+
+  const actions = ACTIONS.map((a) => ({
+    label: a.label,
+    icon: a.icon,
+    key: a.key,
+    words: a.words,
+    run: () => { closePalette(); a.run(controller); },
+  })).filter((i) => matches(i, q));
+
+  return [
+    { title: "Navigation", items: nav },
+    { title: "Actions rapides", items: actions },
+  ].filter((g) => g.items.length);
 }
 
 async function search() {
   const q = $("#palette-input").value.trim();
-  const base = baseItems();
-  if (q.length < 2) { setItems(base); return; }
-  const ql = q.toLowerCase();
-  const local = base.filter((i) => i.label.toLowerCase().includes(ql) || (i.hint || "").toLowerCase().includes(ql));
+  const groups = localGroups(q);
+  // Affichage immédiat des commandes locales ; les réseaux arrivent derrière.
+  setGroups(groups, q);
   const mySeq = ++seq;
+  if (q.length < 2) return;
+
   let nets = [];
   try {
     nets = await getNetworks({ q, limit: 8, sort: "last" });
-  } catch { /* ignore */ }
-  if (mySeq !== seq) return;
+  } catch { /* recherche réseau indisponible : on garde le local */ }
+  if (mySeq !== seq || !paletteOpen()) return;
+  if (!nets.length) return;
+
   const netItems = nets.map((n) => ({
     label: n.ssid || "(sans nom)",
     hint: `${n.mac} · ${n.type === "WIFI" ? "Wi-Fi" : "BLE"}`,
     icon: "wifi",
     run: () => { closePalette(); controller?.openNetwork?.(n); },
   }));
-  setItems([...local, ...netItems]);
+  setGroups([...groups, { title: "Réseaux", items: netItems }], q);
 }
 
-function baseItems() {
-  const nav = [
-    ["map", "Aller à la carte"], ["networks", "Aller aux réseaux"], ["sessions", "Aller aux sessions"],
-    ["device", "Voir le module"], ["stats", "Voir les statistiques"], ["commands", "Envoyer une commande"],
-  ].map(([route, label]) => ({ label, icon: route, run: () => { closePalette(); controller?.navigate(route); } }));
-  return [
-    ...nav,
-    { label: "Basculer le thème", icon: "theme", run: () => { closePalette(); controller?.toggleTheme(); } },
-    { label: "Scanner maintenant", icon: "scan", run: () => { closePalette(); controller?.scanNow(); } },
-    { label: "Exporter en CSV (WiGLE)", icon: "download", run: () => { closePalette(); controller?.exportCsv(); } },
-    { label: "Rafraîchir les données", icon: "sessions", run: () => { closePalette(); controller?.refresh(); } },
-  ];
-}
+function setGroups(groups, q) {
+  items = [];
+  cursor = 0;
+  const list = $("#palette-list");
+  const count = $("#palette-count");
+  let html = "";
 
-function setItems(list) {
-  items = list; cursor = 0;
-  $("#palette-list").innerHTML = items.length
-    ? items.map((it, i) => `<li data-i="${i}" class="${i === 0 ? "active" : ""}">
-        ${svg(it.icon)}<span>${esc(it.label)}</span>${it.hint ? `<span class="hint">${esc(it.hint)}</span>` : ""}
-      </li>`).join("")
-    : `<li class="muted" style="cursor:default">Aucun résultat</li>`;
+  for (const group of groups) {
+    if (!group.items.length) continue;
+    html += `<li class="p-group" role="presentation">${esc(group.title)}</li>`;
+    for (const it of group.items) {
+      const i = items.length;
+      items.push(it);
+      const sub = it.hint ? `<span class="p-sub">${highlight(it.hint, q)}</span>` : "";
+      const key = it.key ? `<span class="p-key"><kbd class="kbd">${esc(it.key)}</kbd></span>` : "";
+      html += `<li role="option" data-i="${i}" aria-selected="${i === 0}" class="${i === 0 ? "active" : ""}">
+        <span class="p-ico">${svg(it.icon)}</span>
+        <span class="p-main"><span class="p-label">${highlight(it.label, q)}</span>${sub}</span>${key}
+      </li>`;
+    }
+  }
+
+  if (!items.length) {
+    html = `<li class="p-empty" role="presentation">
+      <span class="p-empty-t">Aucun résultat</span>
+      <span class="p-empty-s">Essayez un SSID, une adresse MAC ou « carte ».</span>
+    </li>`;
+  }
+
+  list.innerHTML = html;
+  if (count) {
+    count.textContent = items.length
+      ? `${items.length} résultat${items.length > 1 ? "s" : ""}`
+      : "";
+  }
+  list.scrollTop = 0;
 }
 
 function move(d) {
   if (!items.length) return;
   cursor = (cursor + d + items.length) % items.length;
-  [...$("#palette-list").children].forEach((li, i) => li.classList.toggle("active", i === cursor));
-  $("#palette-list").children[cursor]?.scrollIntoView({ block: "nearest" });
+  const lis = [...$("#palette-list").querySelectorAll("li[data-i]")];
+  lis.forEach((li) => {
+    const active = Number(li.dataset.i) === cursor;
+    li.classList.toggle("active", active);
+    li.setAttribute("aria-selected", String(active));
+  });
+  lis[cursor]?.scrollIntoView({ block: "nearest" });
 }
 
 function run(it) { if (it?.run) it.run(); }
 
 export function openPalette(prefill = "") {
   const p = $("#palette"), bd = $("#palette-backdrop"), input = $("#palette-input");
+  if (!p.classList.contains("open")) lastFocus = document.activeElement;
   bd.classList.add("open");
   p.classList.add("open");
   p.setAttribute("aria-hidden", "false");
+  input.setAttribute("aria-expanded", "true");
+  lockScroll(true);
   input.value = prefill;
-  input.focus();
+  input.focus({ preventScroll: true });
   search();
 }
 
 export function closePalette() {
-  $("#palette-backdrop").classList.remove("open");
   const p = $("#palette");
+  if (!p.classList.contains("open")) return;
+  $("#palette-backdrop").classList.remove("open");
   p.classList.remove("open");
   p.setAttribute("aria-hidden", "true");
   $("#palette-input").value = "";
+  $("#palette-input").setAttribute("aria-expanded", "false");
+  lockScroll(false);
+  ++seq;
+
+  const target = lastFocus;
+  lastFocus = null;
+  if (target?.focus && document.contains(target)) {
+    requestAnimationFrame(() => target.focus({ preventScroll: true }));
+  }
 }
 
 export const paletteOpen = () => $("#palette").classList.contains("open");

@@ -217,6 +217,8 @@ document.addEventListener("keydown", (e) => {
     if ($("#sidebar").classList.contains("open")) return setSidebar(false);
   }
   if (typing) return;
+  // Les raccourcis de vue restent inactifs tant qu'une surcouche est ouverte.
+  if (drawerOpen() || paletteOpen()) return;
   if (e.key >= "1" && e.key <= "6") {
     const r = ["map", "networks", "sessions", "device", "stats", "commands"][Number(e.key) - 1];
     if (r) { e.preventDefault(); navigate(r); }

@@ -110,7 +110,7 @@
 
 <!-- Drawer générique -->
 <div class="drawer-backdrop" id="drawer-backdrop"></div>
-<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Détails">
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" aria-hidden="true">
   <div class="drawer-head">
     <h2 id="drawer-title">Détails</h2><div class="spacer"></div>
     <button class="btn ghost icon" id="drawer-close" aria-label="Fermer">
@@ -125,9 +125,19 @@
 
 <!-- Palette de commandes -->
 <div class="palette-backdrop" id="palette-backdrop"></div>
-<div class="palette" id="palette" role="dialog" aria-label="Recherche et commandes" aria-hidden="true">
-  <input id="palette-input" type="search" placeholder="Rechercher un réseau, une session, une action…" autocomplete="off">
-  <ul id="palette-list"></ul>
+<div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="Recherche et commandes" aria-hidden="true">
+  <div class="palette-input-row">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="palette-input" type="search" placeholder="Rechercher un réseau, une vue, une action…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="Recherche et commandes" aria-controls="palette-list">
+  </div>
+  <ul id="palette-list" role="listbox" aria-label="Résultats"></ul>
+  <div class="palette-foot">
+    <span class="pf-hint"><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> naviguer</span>
+    <span class="pf-hint"><kbd class="kbd">↵</kbd> ouvrir</span>
+    <span class="pf-hint"><kbd class="kbd">esc</kbd> fermer</span>
+    <span class="spacer"></span>
+    <span class="pf-count" id="palette-count"></span>
+  </div>
 </div>
 
 <script src="/static/vendor/leaflet.js"></script>
